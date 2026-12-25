@@ -107,6 +107,16 @@ class MainActivity : ComponentActivity() {
         if (browsing) folderPath = ""
     }
 
+    override fun onStart() {
+        super.onStart()
+        Playback.foreground.value = true
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) Playback.foreground.value = false
+        super.onStop()
+    }
+
     override fun onDestroy() {
         MediaController.releaseFuture(future)
         super.onDestroy()

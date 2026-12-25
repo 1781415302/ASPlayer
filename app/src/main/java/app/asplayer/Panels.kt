@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
 private fun Heading(text: String) = Text(text, fontSize=21.sp,fontWeight=FontWeight.SemiBold)
 
 @Composable
-private fun Options(labels: List<String>, active: Int, select: (Int) -> Unit) {
+fun Options(labels: List<String>, active: Int, select: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical=8.dp), horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         labels.forEachIndexed { i,label ->
             Surface(onClick={ select(i) },modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp),

@@ -9,7 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -24,6 +25,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +42,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FolderBrowser(
     player: Player,
@@ -116,10 +120,53 @@ fun FolderBrowser(
     val gridState = key(video) { rememberLazyGridState() }
     val listState = key(path,order) { rememberLazyListState() }
     val selected = player.currentMediaItem?.mediaId
+    var settings by remember { mutableStateOf(false) }
+    var tools by remember { mutableStateOf<FileRequest?>(null) }
+    var checked by remember(path,video) { mutableStateOf(emptySet<String>()) }
+    var searching by remember(path,video) { mutableStateOf(false) }
+    var query by remember(path,video) { mutableStateOf("") }
+    val visibleFiles = remember(listing,query) {
+        listing?.files.orEmpty().filter { it.name.contains(query.trim(),ignoreCase=true) }
+    }
+    val visibleFolders = remember(listing,query) {
+        listing?.folders.orEmpty().filter { it.location.contains(query.trim(),ignoreCase=true) }
+    }
+    val selection = remember(visibleFiles,checked) { visibleFiles.filter { it.id in checked } }
+    fun cancelSearch() {
+        searching=false
+        query=""
+    }
+    BackHandler(searching) { cancelSearch() }
+    BackHandler(checked.isNotEmpty()) { checked=emptySet() }
+    if (settings) AppSettings { settings=false }
+    tools?.let { request ->
+        val volume=request.parent.substringBefore('/')
+        val choices=folders.orEmpty().keys.filter { it.startsWith("$volume/") }.map { it.substringAfter('/') }
+        FileTools(request,player,choices) { changed ->
+            tools=null
+            if (changed) {
+                checked=emptySet()
+                refresh++
+            }
+        }
+    }
     val date = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     val category = if (video) "视频" else "音频"
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            if (checked.isNotEmpty()) {
+                IconButton({ checked=emptySet() }) { Glyph(Symbol.Close,"取消选择") }
+                Text("已选 ${selection.size} 项",Modifier.weight(1f))
+                TextButton({ checked=visibleFiles.map { it.id }.toSet() }) { Text("全选") }
+                TextButton({ tools=FileRequest(selection,path) },enabled=selection.isNotEmpty()) { Text("操作") }
+            } else if (searching) {
+                val focus=remember { FocusRequester() }
+                OutlinedTextField(query,{ query=it },singleLine=true,
+                    placeholder={ Text(if (home) "搜索文件夹或路径" else "搜索文件名") },
+                    modifier=Modifier.weight(1f).focusRequester(focus))
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                TextButton({ cancelSearch() }) { Text("取消") }
+            } else {
             if (home) {
                 Glyph(Symbol.Moon,color=Mint,size=26)
                 Spacer(Modifier.width(8.dp))
@@ -129,8 +176,11 @@ fun FolderBrowser(
             Text(if (home) "ASPlayer" else folder?.name ?: path.substringAfterLast('/'),
                 fontSize=22.sp,fontWeight=FontWeight.SemiBold, modifier=Modifier.weight(1f),
                 maxLines=1,overflow=TextOverflow.Ellipsis)
+            if (access.any) IconButton({ searching=true }) { Glyph(Symbol.Search,"搜索",Muted,21) }
             if (access.any) IconButton({ refresh++ }) { Glyph(Symbol.Refresh,"刷新",Muted,21) }
-            TextButton(pickFiles,enabled=!importing) { Text(if (importing) "读取中" else "多选文件") }
+            IconButton(pickFiles,enabled=!importing) { Glyph(Symbol.Add,"添加文件",Mint) }
+            IconButton({ settings=true }) { Glyph(Symbol.Tune,"设置与更新",Mint) }
+            }
         }
         if (home) {
             Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(18.dp)).padding(4.dp)) {
@@ -178,10 +228,10 @@ fun FolderBrowser(
         }
         if (available) {
             Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                val count = folder?.count ?: 0
+                val count = if (home) visibleFolders.sumOf { it.count } else visibleFiles.size
                 Text(when {
                     folder == null -> "正在读取"
-                    home -> "${folder.children.size} 个文件夹 · $count 个$category"
+                    home -> "${visibleFolders.size} 个文件夹 · $count 个$category"
                     else -> "$count 个$category"
                 },color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f))
                 SortMenu(order) { next ->
@@ -199,23 +249,39 @@ fun FolderBrowser(
                 !available -> Glyph(Symbol.Folder,color=Panel,size=112)
                 failed -> TextButton({ refresh++ }) { Text("媒体库读取失败，点击重试") }
                 data == null -> CircularProgressIndicator()
-                data.files.isEmpty() && data.folders.isEmpty() -> Text("没有找到可访问的$category",color=Muted)
+                visibleFiles.isEmpty() && visibleFolders.isEmpty() -> Text(if (query.isBlank()) "没有找到可访问的$category" else "没有匹配结果",color=Muted)
                 home -> LazyVerticalGrid(GridCells.Adaptive(148.dp),Modifier.fillMaxSize(),state=gridState,
                     horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
                     contentPadding=PaddingValues(bottom=16.dp)) {
-                    items(data.folders,key={ it.path }) { dir ->
+                    items(visibleFolders,key={ it.path }) { dir ->
                         FolderCard(dir,video) { navigate(dir.path) }
                     }
                 }
                 else -> LazyColumn(Modifier.fillMaxSize(),state=listState) {
-                    itemsIndexed(data.files,key={ _,file -> file.id }) { i,file ->
+                    itemsIndexed(visibleFiles,key={ _,file -> file.id }) { i,file ->
                         val info = listOfNotNull(
+                            if (!file.video && file.duration>0) clock(file.duration) else null,
                             if (file.modified > 0) date.format(file.modified) else null,
                             Formatter.formatShortFileSize(context,file.bytes)
                         ).joinToString("   ·   ")
-                        FileRow(if (file.video) Symbol.Film else Symbol.Audio,file.name,info,selected==file.id) {
-                            player.playFolder(data.files,i)
-                            showPlayer()
+                        fun toggle() {
+                            checked=if (file.id in checked) checked-file.id else checked+file.id
+                        }
+                        Row(Modifier.fillMaxWidth().combinedClickable(onLongClick={ toggle() },onClick={
+                            if (checked.isNotEmpty()) toggle() else {
+                                player.playFolder(visibleFiles,i)
+                                showPlayer()
+                            }
+                        }).padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Cover(file)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(file.name,maxLines=2,overflow=TextOverflow.Ellipsis,
+                                    color=if (selected==file.id) Mint else LocalContentColor.current)
+                                Text(info,color=Muted,fontSize=12.sp,lineHeight=18.sp)
+                            }
+                            if (checked.isNotEmpty()) Checkbox(file.id in checked,{ toggle() })
+                            else IconButton({ tools=FileRequest(listOf(file),path) }) { Glyph(Symbol.More,"文件操作",Muted) }
                         }
                     }
                 }
@@ -288,21 +354,5 @@ private fun SortMenu(order: Order, select: (Order)->Unit) {
                 },onClick={ select(option); expanded=false })
             }
         }
-    }
-}
-
-@Composable
-private fun FileRow(icon: Symbol, name: String, info: String, selected: Boolean, click: ()->Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick=click).padding(vertical=12.dp,horizontal=6.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).background(Panel,RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center) {
-            Glyph(icon,color=if (icon==Symbol.Folder || selected) Mint else Muted)
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(name,maxLines=2,overflow=TextOverflow.Ellipsis, color=if (selected) Mint else LocalContentColor.current)
-            Text(info,color=Muted,fontSize=12.sp)
-        }
-        if (selected) Glyph(Symbol.Audio, "当前曲目",Mint,19)
     }
 }

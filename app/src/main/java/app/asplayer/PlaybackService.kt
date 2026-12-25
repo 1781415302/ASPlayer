@@ -28,6 +28,10 @@ object Playback {
     val deadline = MutableStateFlow(0L)
     val audioOnly = MutableStateFlow(false)
     val visible = MutableStateFlow(false)
+    val foreground = MutableStateFlow(false)
+    val background = MutableStateFlow(false)
+    val holdSpeed = MutableStateFlow(2f)
+    val autoRotate = MutableStateFlow(true)
     fun timer(minutes: Int) {
         deadline.value = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60000L else 0
     }
@@ -42,6 +46,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        Playback.background.value = prefs.getBoolean("background", false)
+        Playback.holdSpeed.value = prefs.getFloat("holdSpeed", 2f)
+        Playback.autoRotate.value = prefs.getBoolean("autoRotate", true)
         Mixer.sound.value = Sound(
             prefs.getInt("mode", 2), prefs.getInt("noise", 6), prefs.getInt("hum", 0),
             prefs.getInt("bass", 20), prefs.getInt("ceiling", -9)
@@ -73,6 +80,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && !Playback.foreground.value && !Playback.background.value) player.pause()
                 if (!isPlaying) savePosition()
             }
 
@@ -80,6 +88,11 @@ class PlaybackService : MediaSessionService() {
                 prefs.edit().putInt("repeat", repeatMode).apply()
             }
         })
+        scope.launch {
+            kotlinx.coroutines.flow.combine(Playback.foreground, Playback.background) { foreground, background ->
+                foreground || background
+            }.collect { allowed -> if (!allowed) player.pause() }
+        }
         scope.launch {
             while (isActive) {
                 delay(5000)
@@ -148,6 +161,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!Playback.background.value) player.pause()
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
         savePosition()

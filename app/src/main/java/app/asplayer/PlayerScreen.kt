@@ -1,7 +1,6 @@
 package app.asplayer
 
 import android.os.SystemClock
-import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -14,23 +13,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.C
 import androidx.media3.common.Player
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import java.util.Locale
 
 val profiles = listOf("原声", "轻柔", "舒适", "深睡")
-private enum class Sheet { Queue, Sound, Timer }
+enum class Sheet { Queue, Sound, Timer, Options, Speed, Settings }
 
 fun clock(ms: Long): String {
     val s = ms.coerceAtLeast(0) / 1000
@@ -43,31 +39,6 @@ fun Player.startAt(index: Int) {
     seekToDefaultPosition(index)
     if (playbackState == Player.STATE_IDLE) prepare()
     play()
-}
-
-@Composable
-private fun Video(player: Player, full: Boolean, playing: Boolean, onExpand: () -> Unit) {
-    val view = LocalView.current
-    DisposableEffect(view, playing) {
-        view.keepScreenOn = playing
-        onDispose { view.keepScreenOn = false }
-    }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(factory = { context ->
-            PlayerView(context).apply {
-                layoutParams = ViewGroup.LayoutParams(-1,-1)
-                useController = full
-                this.player = player
-            }
-        }, modifier = Modifier.fillMaxSize(), onRelease = { it.player = null }, update = {
-            it.player = player
-            it.useController = full
-        })
-        IconButton(onClick = onExpand, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-            .background(Color.Black.copy(alpha = .48f), CircleShape)) {
-            Glyph(if (full) Symbol.Close else Symbol.Expand, if (full) "退出全屏" else "全屏", Color.White)
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,27 +69,29 @@ fun PlayerScreen(
         FolderBrowser(player, list, folderPath, navigate, { browse(false) }, importing, open)
         return
     }
-    BackHandler { browse(true) }
     val index = player.currentMediaItemIndex
     val audioOnly by Playback.audioOnly.collectAsStateWithLifecycle()
     val sound by Mixer.sound.collectAsStateWithLifecycle()
     val finish by Playback.deadline.collectAsStateWithLifecycle()
     var sheet by remember { mutableStateOf<Sheet?>(null) }
-    var full by remember { mutableStateOf(false) }
-    val video = !audioOnly && player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+    var videoTrack by remember(player.currentMediaItem?.mediaId) {
+        mutableStateOf(player.currentMediaItem?.mediaId?.contains("/video/media/") == true)
+    }
+    if (player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) videoTrack = true
+    val video = !audioOnly && videoTrack
     val playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null
     val title = list.getOrNull(index)?.mediaMetadata?.title?.toString()
     val hasItems = list.isNotEmpty()
     val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
     val error = player.playerError
-    if (full && video) {
-        BackHandler { full = false }
-        Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
-            Video(player, true, playing) { full = false }
-        }
-        return
+    fun leave() {
+        if (video && !Playback.background.value) player.pause()
+        browse(true)
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()),
+    BackHandler { leave() }
+    if (video) {
+        VideoPlayer(player,title.orEmpty(),playing,{ leave() }) { sheet=it }
+    } else Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max=520.dp).fillMaxWidth().padding(horizontal=24.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -127,6 +100,7 @@ fun PlayerScreen(
                 Spacer(Modifier.width(8.dp))
                 Text("ASPlayer",fontSize=22.sp, fontWeight=FontWeight.SemiBold,letterSpacing=(-.6).sp)
                 Spacer(Modifier.weight(1f))
+                IconButton({ sheet=Sheet.Settings }) { Glyph(Symbol.More,"播放设置") }
                 FilledTonalButton(onClick = { browse(true) }, enabled = !importing,
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = Panel,contentColor = Mint),
                     contentPadding = PaddingValues(horizontal=16.dp)) {
@@ -135,10 +109,9 @@ fun PlayerScreen(
                     Text(if (importing) "读取中" else "文件夹")
                 }
             }
-            val ratio = if (landscape || video) 16f/9f else if (LocalConfiguration.current.screenHeightDp < 780) 1.55f else 1.18f
+            val ratio = if (landscape) 16f/9f else if (LocalConfiguration.current.screenHeightDp < 780) 1.55f else 1.18f
             Box(Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(26.dp)),contentAlignment=Alignment.Center) {
-                if (video) Video(player,false,playing) { full = true }
-                else Landscape(Modifier.fillMaxSize())
+                AudioArt(player.currentMediaItem?.mediaId)
                 if (player.playbackState == Player.STATE_BUFFERING || importing) CircularProgressIndicator()
             }
             Spacer(Modifier.height(24.dp))
@@ -149,7 +122,7 @@ fun PlayerScreen(
                 error != null -> "无法播放，请检查文件权限或编码 · ${error.errorCode}"
                 !hasItems -> "打开文件夹，点选文件即可顺序播放"
                 else -> "队列  ${index+1} / ${list.size}    ·    " +
-                    if (audioOnly) "纯音频" else if (video) "视频" else "音频"
+                    if (audioOnly) "纯音频" else "音频"
             },color=if (error == null) Muted else Color(0xFFFFB4A2), fontSize=14.sp)
             Spacer(Modifier.height(12.dp))
             Seek(player, index, player.duration)
@@ -187,18 +160,22 @@ fun PlayerScreen(
                 Spacer(Modifier.width(10.dp))
                 Text("纯音频播放",color=Muted,fontSize=14.sp)
                 Spacer(Modifier.weight(1f))
+                TextButton({ sheet=Sheet.Speed }) { Text(speedLabel(player.playbackParameters.speed)) }
                 Switch(audioOnly, onCheckedChange={ Playback.audioOnly.value=it })
             }
         }
     }
     sheet?.let { activeSheet ->
         val dismiss = { sheet = null }
-        ModalBottomSheet(onDismissRequest=dismiss, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        if (activeSheet == Sheet.Settings) AppSettings(dismiss) else ModalBottomSheet(onDismissRequest=dismiss, sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
             containerColor=Panel) {
             when (activeSheet) {
                 Sheet.Sound -> SoundControls(sound, player.isPlaying)
                 Sheet.Queue -> Queue(player,list,index,player.repeatMode,dismiss) { dismiss(); open() }
                 Sheet.Timer -> Timer(finish,dismiss)
+                Sheet.Speed -> PlaybackSpeed(player,dismiss)
+                Sheet.Options -> PlaybackOptions(player,{ sheet=Sheet.Settings },dismiss)
+                Sheet.Settings -> Unit
             }
         }
     }

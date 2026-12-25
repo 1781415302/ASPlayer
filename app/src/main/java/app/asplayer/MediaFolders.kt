@@ -44,7 +44,8 @@ data class LocalFile(
     val name: String,
     val modified: Long,
     val bytes: Long,
-    val video: Boolean
+    val video: Boolean,
+    val duration: Long
 )
 
 class MediaFolder(val path: String) {
@@ -88,7 +89,7 @@ suspend fun Context.mediaFolders(access: MediaAccess): MediaLibrary {
     val modern = Build.VERSION.SDK_INT >= 29
     val legacyRoot = Regex("^/storage/emulated/[0-9]+")
     val columns = arrayOf(MediaColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.DATE_MODIFIED, MediaColumns.SIZE) +
-        if (modern) arrayOf(MediaColumns.RELATIVE_PATH, MediaColumns.VOLUME_NAME) else arrayOf(MediaColumns.DATA)
+        if (modern) arrayOf(MediaColumns.RELATIVE_PATH, MediaColumns.VOLUME_NAME, "duration") else arrayOf(MediaColumns.DATA, "duration")
     val job = currentCoroutineContext()
     for (video in listOf(false, true)) {
         if ((video && !access.video) || (!video && !access.audio)) continue
@@ -99,8 +100,12 @@ suspend fun Context.mediaFolders(access: MediaAccess): MediaLibrary {
             while (it.moveToNext()) {
                 job.ensureActive()
                 val name = it.getString(1) ?: continue
-                val file = LocalFile(ContentUris.withAppendedId(uri, it.getLong(0)).toString(),
-                    name, it.getLong(2)*1000L, it.getLong(3).coerceAtLeast(0), video)
+                val collection = if (Build.VERSION.SDK_INT >= 29) {
+                    val volume = it.getString(5) ?: "external_primary"
+                    if (video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Audio.Media.getContentUri(volume)
+                } else uri
+                val file = LocalFile(ContentUris.withAppendedId(collection, it.getLong(0)).toString(),
+                    name, it.getLong(2)*1000L, it.getLong(3).coerceAtLeast(0), video, it.getLong(columns.lastIndex))
                 val path = if (modern) {
                     val volume = it.getString(5) ?: "external_primary"
                     volume + "/" + it.getString(4).orEmpty()
@@ -143,7 +148,7 @@ fun MediaFolder.sorted(order: Order): Listing {
     )
 }
 
-private fun LocalFile.asItem() = track(id.toUri(), name)
+fun LocalFile.asItem() = track(id.toUri(), name)
 
 fun Player.playFolder(files: List<LocalFile>, start: Int) {
     repeatMode = Player.REPEAT_MODE_OFF
