@@ -54,6 +54,7 @@ class PlaybackService : MediaSessionService() {
             .setSeekForwardIncrementMs(10000)
             .build()
         val openApp = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
+            .setAction(MainActivity.SHOW_PLAYER)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         session = MediaSession.Builder(this, player).setSessionActivity(openApp).build()
         restore()

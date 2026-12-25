@@ -9,7 +9,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
@@ -72,7 +72,15 @@ private fun Video(player: Player, full: Boolean, playing: Boolean, onExpand: () 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
+fun PlayerScreen(
+    player: Player,
+    importing: Boolean,
+    browsing: Boolean,
+    browse: (Boolean) -> Unit,
+    folderPath: String,
+    navigate: (String) -> Unit,
+    open: () -> Unit
+) {
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -81,15 +89,16 @@ fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
     }
-    var browsing by rememberSaveable { mutableStateOf(player.mediaItemCount == 0) }
+    LifecycleStartEffect(browsing) {
+        Playback.visible.value = !browsing
+        onStopOrDispose { Playback.visible.value = false }
+    }
     val list = remember(revision) { List(player.mediaItemCount) { player.getMediaItemAt(it) } }
     if (browsing) {
-        FolderBrowser(player, list, onClose = { browsing = false }, pickFiles = {
-            browsing = false
-            open()
-        })
+        FolderBrowser(player, list, folderPath, navigate, { browse(false) }, importing, open)
         return
     }
+    BackHandler { browse(true) }
     val index = player.currentMediaItemIndex
     val audioOnly by Playback.audioOnly.collectAsStateWithLifecycle()
     val sound by Mixer.sound.collectAsStateWithLifecycle()
@@ -118,7 +127,7 @@ fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 Text("ASPlayer",fontSize=22.sp, fontWeight=FontWeight.SemiBold,letterSpacing=(-.6).sp)
                 Spacer(Modifier.weight(1f))
-                FilledTonalButton(onClick = { browsing = true }, enabled = !importing,
+                FilledTonalButton(onClick = { browse(true) }, enabled = !importing,
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = Panel,contentColor = Mint),
                     contentPadding = PaddingValues(horizontal=16.dp)) {
                     Glyph(Symbol.Folder,size=18)
@@ -152,7 +161,7 @@ fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
                 Jump(false,hasItems) { player.seekBack() }
                 FilledIconButton(onClick = {
                     when {
-                        !hasItems -> browsing = true
+                        !hasItems -> browse(true)
                         playing -> player.pause()
                         player.playbackState == Player.STATE_ENDED -> player.startAt(0)
                         else -> { if (player.playbackState == Player.STATE_IDLE) player.prepare(); player.play() }

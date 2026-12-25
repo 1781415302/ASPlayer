@@ -49,10 +49,11 @@ data class LocalFile(
 
 class MediaFolder(val path: String) {
     val name = when (path) {
-        "" -> "存储空间"
+        "" -> "文件夹"
         "external_primary" -> "内部存储"
         else -> path.substringAfterLast('/')
     }
+    val location = path.replaceFirst(Regex("^external_primary(?=/|$)"), "内部存储")
     val children = mutableListOf<MediaFolder>()
     val files = mutableListOf<LocalFile>()
     var count = 0
@@ -66,10 +67,24 @@ class MediaFolder(val path: String) {
     }
 }
 
+class MediaLibrary {
+    val videos = mutableMapOf("" to MediaFolder(""))
+    val audio = mutableMapOf("" to MediaFolder(""))
+
+    // Only folders containing files appear on the home screen, regardless of depth.
+    fun add(path: String, file: LocalFile) {
+        val category = if (file.video) videos else audio
+        val root = category.getValue("")
+        val folder = category.getOrPut(path) { MediaFolder(path).also { root.children.add(it) } }
+        folder.files.add(file)
+        folder.include(file)
+        root.include(file)
+    }
+}
+
 @Suppress("DEPRECATION")
-suspend fun Context.mediaFolders(access: MediaAccess): Map<String, MediaFolder> {
-    val root = MediaFolder("")
-    val index = mutableMapOf("" to root)
+suspend fun Context.mediaFolders(access: MediaAccess): MediaLibrary {
+    val library = MediaLibrary()
     val modern = Build.VERSION.SDK_INT >= 29
     val legacyRoot = Regex("^/storage/emulated/[0-9]+")
     val columns = arrayOf(MediaColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.DATE_MODIFIED, MediaColumns.SIZE) +
@@ -94,19 +109,11 @@ suspend fun Context.mediaFolders(access: MediaAccess): Map<String, MediaFolder> 
                     parent.replaceFirst(legacyRoot, "external_primary")
                         .removePrefix("/storage/").trimStart('/')
                 }
-                var folder = root
-                root.include(file)
-                for (part in path.split('/')) {
-                    if (part.isEmpty()) continue
-                    val key = if (folder === root) part else folder.path + "/" + part
-                    folder = index.getOrPut(key) { MediaFolder(key).also { child -> folder.children.add(child) } }
-                    folder.include(file)
-                }
-                folder.files.add(file)
+                library.add(path.trim('/').ifEmpty { "external_primary" }, file)
             }
         }
     }
-    return index
+    return library
 }
 
 enum class Order(val label: String, val descending: Boolean) {
@@ -131,7 +138,7 @@ fun MediaFolder.sorted(order: Order): Listing {
         return (if (order.descending) cmp.reversed() else cmp).then(names)
     }
     return Listing(
-        children.sortedWith(byField({ it.name }, { it.modified }, { it.bytes })),
+        children.sortedWith(byField<MediaFolder>({ it.name }, { it.modified }, { it.bytes }).thenBy { it.path }),
         files.sortedWith(byField<LocalFile>({ it.name }, { it.modified }, { it.bytes }).thenBy { it.id })
     )
 }

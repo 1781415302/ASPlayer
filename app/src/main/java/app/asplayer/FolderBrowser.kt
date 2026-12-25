@@ -10,13 +10,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,9 +40,19 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Composable
-fun FolderBrowser(player: Player, queue: List<MediaItem>, onClose: () -> Unit, pickFiles: () -> Unit) {
+fun FolderBrowser(
+    player: Player,
+    queue: List<MediaItem>,
+    path: String,
+    navigate: (String) -> Unit,
+    showPlayer: () -> Unit,
+    importing: Boolean,
+    pickFiles: () -> Unit
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("folders", Context.MODE_PRIVATE) }
+    val home = path.isEmpty()
+    var video by remember { mutableStateOf(prefs.getBoolean("video", true)) }
     var access by remember { mutableStateOf(context.mediaAccess()) }
     var requested by remember { mutableStateOf(false) }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -53,34 +65,42 @@ fun FolderBrowser(player: Player, queue: List<MediaItem>, onClose: () -> Unit, p
         refresh++
         onPauseOrDispose {}
     }
-    var path by remember { mutableStateOf(prefs.getString("path","").orEmpty()) }
-    var order by remember { mutableStateOf(Order.valueOf(prefs.getString("order",Order.NAME.name)!!)) }
-    var index by remember { mutableStateOf<Map<String,MediaFolder>?>(null) }
+    val sortKey = if (home) "folderOrder" else if (video) "videoOrder" else "audioOrder"
+    var order by remember(sortKey) {
+        val fallback = prefs.getString("order",Order.NAME.name)
+        mutableStateOf(Order.valueOf(prefs.getString(sortKey, fallback)!!))
+    }
+    var library by remember { mutableStateOf<MediaLibrary?>(null) }
     var failed by remember { mutableStateOf(false) }
-    fun navigate(target: String) {
-        path = target
-        prefs.edit { putString("path", target) }
-    }
-    fun up() {
-        if (path.isEmpty() || !access.any) onClose() else navigate(path.substringBeforeLast('/', ""))
-    }
-    BackHandler { up() }
+    BackHandler(enabled = !home) { navigate("") }
     LaunchedEffect(refresh, access) {
         failed = false
-        index = null
-        if (!access.any) return@LaunchedEffect
+        if (!access.any) {
+            library = null
+            if (!home) navigate("")
+            return@LaunchedEffect
+        }
         try {
-            val found = withContext(Dispatchers.IO) { context.mediaFolders(access) }
-            if (!found.containsKey(path)) navigate("")
-            index = found
+            val result = withContext(Dispatchers.IO) { context.mediaFolders(access) }
+            if (library == null && home) {
+                if (result.videos.size == 1 && result.audio.size > 1) video = false
+                if (result.audio.size == 1 && result.videos.size > 1) video = true
+                prefs.edit { putBoolean("video", video) }
+            }
+            library = result
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             failed = true
+            library = null
         }
     }
-    val folder = index?.get(path)
-    var reorder by remember(path) { mutableStateOf(false) }
+    val folders = if (video) library?.videos else library?.audio
+    val folder = folders?.get(path)
+    LaunchedEffect(library, path, video) {
+        if (library != null && folder == null) navigate("")
+    }
+    var reorder by remember(path,video) { mutableStateOf(false) }
     val latestQueue by rememberUpdatedState(queue)
     val listing by key(folder, order) {
         produceState<Listing?>(null) {
@@ -93,72 +113,101 @@ fun FolderBrowser(player: Player, queue: List<MediaItem>, onClose: () -> Unit, p
             value = sorted
         }
     }
-    val listState = key(path, order) { rememberLazyListState() }
+    val gridState = key(video) { rememberLazyGridState() }
+    val listState = key(path,order) { rememberLazyListState() }
     val selected = player.currentMediaItem?.mediaId
     val date = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+    val category = if (video) "视频" else "音频"
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            IconButton({ up() }) { Glyph(Symbol.Arrow,"返回") }
-            Text("文件夹",fontSize=22.sp,fontWeight=FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            if (access.any) IconButton({ refresh++ }) { Glyph(Symbol.Refresh,"刷新",Muted,21) }
-            if (access.any) TextButton(pickFiles) { Text("多选文件") }
-        }
-        if (!access.any) {
-            Box(Modifier.fillMaxWidth().weight(1f).padding(bottom=16.dp)) {
-                Landscape(Modifier.fillMaxSize())
+            if (home) {
+                Glyph(Symbol.Moon,color=Mint,size=26)
+                Spacer(Modifier.width(8.dp))
+            } else {
+                IconButton({ navigate("") }) { Glyph(Symbol.Arrow,"返回文件夹") }
             }
+            Text(if (home) "ASPlayer" else folder?.name ?: path.substringAfterLast('/'),
+                fontSize=22.sp,fontWeight=FontWeight.SemiBold, modifier=Modifier.weight(1f),
+                maxLines=1,overflow=TextOverflow.Ellipsis)
+            if (access.any) IconButton({ refresh++ }) { Glyph(Symbol.Refresh,"刷新",Muted,21) }
+            TextButton(pickFiles,enabled=!importing) { Text(if (importing) "读取中" else "多选文件") }
         }
-        if (!access.full) {
-            Surface(shape=RoundedCornerShape(20.dp),color=Panel,modifier=Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Glyph(Symbol.Folder,color=Mint,size=23)
-                        Spacer(Modifier.width(10.dp))
-                        Text(if (access.any) "仅显示已授权的媒体" else "浏览手机存储", fontWeight=FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.height(7.dp))
-                    Text(if (access.any) "可扩大访问范围，显示其他音频和视频。"
-                        else "允许读取音频和视频后，点开一个文件就能按顺序连播同目录的内容。",color=Muted,fontSize=14.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Button(onClick={ permissions.launch(storagePermissions()) }) {
-                            Text(if (access.any) "管理访问范围" else "允许访问")
+        if (home) {
+            Row(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(18.dp)).padding(4.dp)) {
+                for (isVideo in listOf(true,false)) {
+                    val active = video == isVideo
+                    Surface(onClick={
+                        video = isVideo
+                        prefs.edit { putBoolean("video",video) }
+                    },modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp),
+                        color=if (active) Mint else Color.Transparent,contentColor=if (active) Night else Muted) {
+                        Row(Modifier.height(46.dp),horizontalArrangement=Arrangement.Center,
+                            verticalAlignment=Alignment.CenterVertically) {
+                            Glyph(if (isVideo) Symbol.Film else Symbol.Audio,size=21)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (isVideo) "视频" else "音频",fontWeight=FontWeight.SemiBold)
                         }
-                        if (requested) TextButton({
-                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package",context.packageName,null)))
-                        }) { Text("系统设置") }
                     }
                 }
             }
+        } else {
+            Text(folder?.location.orEmpty(),fontSize=13.sp,color=Muted,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
-        if (access.any) {
-            Breadcrumbs(path, index.orEmpty()) { navigate(it) }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Text(if (folder == null) "存储空间" else "${folder.children.size} 个文件夹 · ${folder.files.size} 个文件",
-                    color=Muted, fontSize=13.sp, modifier=Modifier.weight(1f))
+        val available = if (video) access.video else access.audio
+        if (!available || (video && access.partial)) {
+            Row(Modifier.fillMaxWidth().padding(top=12.dp).background(Panel,RoundedCornerShape(16.dp))
+                .padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(when {
+                    available -> "仅显示已授权的视频"
+                    access.any -> "允许访问${category}以显示文件夹"
+                    else -> "授权后自动查找音视频文件夹"
+                },Modifier.weight(1f),fontSize=14.sp)
+                TextButton(onClick={
+                    if (requested && !available) {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package",context.packageName,null)))
+                    } else permissions.launch(storagePermissions())
+                }) {
+                    Text(when {
+                        available -> "管理范围"
+                        requested -> "去设置"
+                        else -> "允许访问"
+                    })
+                }
+            }
+        }
+        if (available) {
+            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                val count = folder?.count ?: 0
+                Text(when {
+                    folder == null -> "正在读取"
+                    home -> "${folder.children.size} 个文件夹 · $count 个$category"
+                    else -> "$count 个$category"
+                },color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f))
                 SortMenu(order) { next ->
                     if (next != order) {
-                        reorder = true
+                        reorder = !home
                         order = next
-                        prefs.edit { putString("order", next.name) }
+                        prefs.edit { putString(sortKey, next.name) }
                     }
                 }
             }
         }
         val data = listing
-        if (!access.any) {
-            TextButton(pickFiles,Modifier.fillMaxWidth().padding(vertical=6.dp)) { Text("仅选择文件播放") }
-        } else Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
+        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
             when {
+                !available -> Glyph(Symbol.Folder,color=Panel,size=112)
                 failed -> TextButton({ refresh++ }) { Text("媒体库读取失败，点击重试") }
                 data == null -> CircularProgressIndicator()
-                data.files.isEmpty() && data.folders.isEmpty() -> Text("没有找到可访问的音视频",color=Muted)
-                else -> LazyColumn(Modifier.fillMaxSize(),state=listState) {
+                data.files.isEmpty() && data.folders.isEmpty() -> Text("没有找到可访问的$category",color=Muted)
+                home -> LazyVerticalGrid(GridCells.Adaptive(148.dp),Modifier.fillMaxSize(),state=gridState,
+                    horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
+                    contentPadding=PaddingValues(bottom=16.dp)) {
                     items(data.folders,key={ it.path }) { dir ->
-                        FileRow(Symbol.Folder,dir.name,"${dir.count} 个媒体文件",false) { navigate(dir.path) }
+                        FolderCard(dir,video) { navigate(dir.path) }
                     }
+                }
+                else -> LazyColumn(Modifier.fillMaxSize(),state=listState) {
                     itemsIndexed(data.files,key={ _,file -> file.id }) { i,file ->
                         val info = listOfNotNull(
                             if (file.modified > 0) date.format(file.modified) else null,
@@ -166,7 +215,7 @@ fun FolderBrowser(player: Player, queue: List<MediaItem>, onClose: () -> Unit, p
                         ).joinToString("   ·   ")
                         FileRow(if (file.video) Symbol.Film else Symbol.Audio,file.name,info,selected==file.id) {
                             player.playFolder(data.files,i)
-                            onClose()
+                            showPlayer()
                         }
                     }
                 }
@@ -174,14 +223,25 @@ fun FolderBrowser(player: Player, queue: List<MediaItem>, onClose: () -> Unit, p
         }
         val item = player.currentMediaItem
         if (item != null) {
-            Surface(onClick=onClose, color=Panel, shape=RoundedCornerShape(18.dp),
+            Surface(onClick=showPlayer,color=Panel,shape=RoundedCornerShape(18.dp),
                 modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)) {
-                Row(Modifier.padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal=16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
                     Glyph(Symbol.Moon,color=Mint)
                     Spacer(Modifier.width(12.dp))
                     Text(item.mediaMetadata.title.toString(),modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Spacer(Modifier.width(10.dp))
-                    Text("返回播放页",color=Mint,fontSize=13.sp)
+                    val playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null
+                    IconButton(onClick={
+                        when {
+                            playing -> player.pause()
+                            player.playbackState == Player.STATE_ENDED -> player.startAt(0)
+                            else -> {
+                                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                                player.play()
+                            }
+                        }
+                    }) {
+                        Glyph(if (playing) Symbol.Pause else Symbol.Play, if (playing) "暂停" else "继续播放", Mint)
+                    }
                 }
             }
         }
@@ -189,18 +249,25 @@ fun FolderBrowser(player: Player, queue: List<MediaItem>, onClose: () -> Unit, p
 }
 
 @Composable
-private fun Breadcrumbs(path: String, index: Map<String,MediaFolder>, navigate: (String)->Unit) {
-    val scroll = rememberScrollState()
-    LaunchedEffect(path,scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
-    Row(Modifier.horizontalScroll(scroll),verticalAlignment=Alignment.CenterVertically) {
-        val nodes = if (path.isEmpty()) listOf("") else path.split('/').runningFold("") { parent, part ->
-            if (parent.isEmpty()) part else "$parent/$part"
-        }
-        nodes.forEachIndexed { i,key ->
-            if (i > 0) Text("/", color=Muted)
-            Text(index[key]?.name ?: if (key.isEmpty()) "存储空间" else key.substringAfterLast('/'),
-                Modifier.clickable { navigate(key) }.padding(horizontal=9.dp,vertical=13.dp),
-                color=if (key==path) Mint else Muted, fontSize=15.sp)
+private fun FolderCard(folder: MediaFolder, video: Boolean, open: () -> Unit) {
+    val tint = if (video) Color(0xFFB9C8FA) else Mint
+    Surface(onClick=open,shape=RoundedCornerShape(20.dp),color=Panel) {
+        Column(Modifier.fillMaxWidth().padding(15.dp)) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.size(54.dp,46.dp)) {
+                    Box(Modifier.size(26.dp,16.dp).background(tint.copy(alpha=.50f),RoundedCornerShape(5.dp)))
+                    Box(Modifier.fillMaxWidth().height(39.dp).align(Alignment.BottomCenter)
+                        .background(tint,RoundedCornerShape(7.dp)),contentAlignment=Alignment.Center) {
+                        Glyph(if (video) Symbol.Film else Symbol.Audio,color=Panel,size=22)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Text("${folder.count} 项",color=tint,fontSize=13.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(folder.name,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(folder.location.substringBeforeLast('/',"存储根目录"),color=Muted,fontSize=12.sp,
+                maxLines=1,overflow=TextOverflow.Ellipsis)
         }
     }
 }

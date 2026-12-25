@@ -22,6 +22,12 @@ import kotlinx.coroutines.*
 import java.util.concurrent.ExecutionException
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val SHOW_PLAYER = "app.asplayer.SHOW_PLAYER"
+    }
+
+    private var browsing by mutableStateOf(true)
+    private var folderPath by mutableStateOf("")
     private lateinit var future: ListenableFuture<MediaController>
     private var player by mutableStateOf<MediaController?>(null)
     private var connectionError by mutableStateOf(false)
@@ -45,6 +51,7 @@ class MainActivity : ComponentActivity() {
                 p.seekToDefaultPosition(start)
                 p.prepare()
                 p.play()
+                browsing = false
             } else {
                 Toast.makeText(this@MainActivity, "已添加 ${entries.size} 个文件到队列", Toast.LENGTH_SHORT).show()
             }
@@ -67,6 +74,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        browsing = intent.action != SHOW_PLAYER
         enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0))
         future = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java)))
             .setListener(object : MediaController.Listener {
@@ -84,7 +92,7 @@ class MainActivity : ComponentActivity() {
                 when {
                     connectionError -> ConnectionFailure { recreate() }
                     controller == null -> Loading()
-                    else -> PlayerScreen(controller, pending) {
+                    else -> PlayerScreen(controller, pending, browsing, { browsing = it }, folderPath, { folderPath = it }) {
                         picker.launch(arrayOf("audio/*", "video/*", "application/ogg", "application/x-matroska"))
                     }
                 }
@@ -92,14 +100,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        Playback.visible.value = true
-    }
-
-    override fun onStop() {
-        Playback.visible.value = false
-        super.onStop()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        browsing = intent.action != SHOW_PLAYER
+        if (browsing) folderPath = ""
     }
 
     override fun onDestroy() {
