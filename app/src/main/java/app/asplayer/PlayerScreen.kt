@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,7 +81,15 @@ fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
     }
+    var browsing by rememberSaveable { mutableStateOf(player.mediaItemCount == 0) }
     val list = remember(revision) { List(player.mediaItemCount) { player.getMediaItemAt(it) } }
+    if (browsing) {
+        FolderBrowser(player, list, onClose = { browsing = false }, pickFiles = {
+            browsing = false
+            open()
+        })
+        return
+    }
     val index = player.currentMediaItemIndex
     val audioOnly by Playback.audioOnly.collectAsStateWithLifecycle()
     val sound by Mixer.sound.collectAsStateWithLifecycle()
@@ -109,12 +118,12 @@ fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 Text("ASPlayer",fontSize=22.sp, fontWeight=FontWeight.SemiBold,letterSpacing=(-.6).sp)
                 Spacer(Modifier.weight(1f))
-                FilledTonalButton(onClick = open, enabled = !importing,
+                FilledTonalButton(onClick = { browsing = true }, enabled = !importing,
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = Panel,contentColor = Mint),
                     contentPadding = PaddingValues(horizontal=16.dp)) {
-                    Glyph(Symbol.Add,size=18)
+                    Glyph(Symbol.Folder,size=18)
                     Spacer(Modifier.width(5.dp))
-                    Text(if (importing) "读取中" else "添加文件")
+                    Text(if (importing) "读取中" else "文件夹")
                 }
             }
             val ratio = if (landscape || video) 16f/9f else if (LocalConfiguration.current.screenHeightDp < 780) 1.55f else 1.18f
@@ -129,7 +138,7 @@ fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Text(when {
                 error != null -> "无法播放，请检查文件权限或编码 · ${error.errorCode}"
-                !hasItems -> "添加本地音频或视频，支持多选"
+                !hasItems -> "打开文件夹，点选文件即可顺序播放"
                 else -> "队列  ${index+1} / ${list.size}    ·    " +
                     if (audioOnly) "纯音频" else if (video) "视频" else "音频"
             },color=if (error == null) Muted else Color(0xFFFFB4A2), fontSize=14.sp)
@@ -143,7 +152,7 @@ fun PlayerScreen(player: Player, importing: Boolean, open: () -> Unit) {
                 Jump(false,hasItems) { player.seekBack() }
                 FilledIconButton(onClick = {
                     when {
-                        !hasItems -> open()
+                        !hasItems -> browsing = true
                         playing -> player.pause()
                         player.playbackState == Player.STATE_ENDED -> player.startAt(0)
                         else -> { if (player.playbackState == Player.STATE_IDLE) player.prepare(); player.play() }

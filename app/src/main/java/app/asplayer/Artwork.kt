@@ -29,6 +29,11 @@ fun NightTheme(content: @Composable () -> Unit) {
 }
 
 enum class Symbol(val path: String, val filled: Boolean = false) {
+    Folder("M3 5Q3 4 4 4H9L12 7H20Q21 7 21 8V18Q21 20 19 20H5Q3 20 3 18ZM4 9H20"),
+    Arrow("M14 5L7 12L14 19"),
+    Sort("M3 6H15M3 12H12M3 18H9M18 5V19M14 15L18 19L22 15"),
+    Refresh("M20 5V10H15M20 10A8 8 0 1 0 19 16"),
+    Film("M3 5H21V19H3ZM10 9L15 12L10 15Z"),
     Add("M12 4V20M4 12H20"),
     Tune("M3 6H8M12 6H21M3 12H14M18 12H21M3 18H6M10 18H21M8 4V8M16 10V14M8 16V20"),
     List("M3 5H21M3 11H14M3 17H11M17 13L22 16.5L17 20Z"),
