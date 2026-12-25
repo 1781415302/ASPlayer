@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22)
+project(asplayer LANGUAGES CXX)
+add_library(asplayer SHARED bridge.cpp engine.cpp)
+target_compile_features(asplayer PRIVATE cxx_std_17)
+target_compile_options(asplayer PRIVATE -O3 -Wall -Wextra)
+target_link_options(asplayer PRIVATE "-Wl,-z,max-page-size=16384")
