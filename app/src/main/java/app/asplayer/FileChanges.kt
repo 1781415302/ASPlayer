@@ -17,7 +17,7 @@ import kotlinx.coroutines.*
 enum class FileCommand { MENU, MOVE, RENAME, DELETE, DETAILS }
 
 data class FileRequest(val files: List<LocalFile>, val parent: String, val operation: FileCommand = FileCommand.MENU)
-data class ChangedFile(val source: LocalFile, val newName: String?)
+data class ChangedFile(val source: LocalFile, val newName: String?, val newId: String? = null)
 
 fun validSegment(name: String) = name.isNotBlank() && name != "." && name != ".." &&
     name.none { it in "/\\:*?\"<>|" || it.isISOControl() } && name == name.trim() && !name.endsWith('.')

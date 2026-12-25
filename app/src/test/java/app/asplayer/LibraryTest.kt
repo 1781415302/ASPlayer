@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraryTest {
+    @Test fun resumeOnlyUnfinishedItems() {
+        assertEquals(42000L,resumeTime(42000,60000,false))
+        assertEquals(2000L,resumeTime(2000,0,false))
+        assertEquals(0L,resumeTime(60000,60000,false))
+        assertEquals(0L,resumeTime(31000,60000,true))
+        assertEquals(0L,resumeTime(-1,60000,false))
+    }
+    @Test fun darknessExtendsBelowHardwareMinimum() {
+        assertEquals(0f to 1f, displayBrightness(0f))
+        assertEquals(0f to .5f,displayBrightness(.1f))
+        assertEquals(0f to 0f,displayBrightness(.2f))
+        assertEquals(1f to 0f,displayBrightness(1f))
+    }
+    @Test fun movesRespectVolumesAndMediaCategories() {
+        val request = FileRequest(listOf(LocalFile("id","A.mp4",1,2,true,3)),"external_primary/Movies/A")
+        assertTrue(directMove(request,"external_primary/Movies/B"))
+        assertFalse(directMove(request,"other/Movies/B"))
+        assertFalse(directMove(request,"external_primary/Documents/B"))
+        assertFalse(directMove(request,null))
+    }
     @Test fun releasesAreComparedNumerically() {
         val versions = listOf("v0.1.0-beta.3", "0.2.0-beta.1", "v0.2.0-beta.10", "v0.2.0", "0.10.0-beta.2")
         versions.zipWithNext().forEach { (a,b) ->

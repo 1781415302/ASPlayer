@@ -165,8 +165,7 @@ fun AppSettings(close: () -> Unit) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("后台播放",Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurface)
                 Switch(background,onCheckedChange={
-                    Playback.background.value=it
-                    prefs.edit { putBoolean("background",it) }
+                    Playback.setBackground(context,it)
                 })
             }
             Text("关闭后，切换应用、锁屏或退出应用会暂停播放。",style=MaterialTheme.typography.bodySmall)

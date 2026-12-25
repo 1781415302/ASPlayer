@@ -2,6 +2,8 @@ package app.asplayer
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.SharedPreferences
+import androidx.core.content.edit
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
@@ -25,6 +27,19 @@ fun track(uri: Uri, name: String) = MediaItem.Builder()
     .build()
 
 object Playback {
+    lateinit var positions: SharedPreferences
+    fun rememberPosition(id: String, time: Long) {
+        positions.edit {
+            if (time > 0) putLong(id,time) else remove(id)
+        }
+    }
+    fun position(id: String) = positions.getLong(id,0L)
+    fun setBackground(context: android.content.Context, enabled: Boolean) {
+        background.value = enabled
+        context.getSharedPreferences("player",android.content.Context.MODE_PRIVATE).edit {
+            putBoolean("background",enabled)
+        }
+    }
     val deadline = MutableStateFlow(0L)
     val audioOnly = MutableStateFlow(false)
     val visible = MutableStateFlow(false)
@@ -46,6 +61,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        Playback.positions = getSharedPreferences("positions", MODE_PRIVATE)
         Playback.background.value = prefs.getBoolean("background", false)
         Playback.holdSpeed.value = prefs.getFloat("holdSpeed", 2f)
         Playback.autoRotate.value = prefs.getBoolean("autoRotate", true)
@@ -76,7 +92,22 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                val oldId = oldPosition.mediaItem?.mediaId
+                if (oldId != null && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    Playback.rememberPosition(oldId, 0)
+                } else if (oldId != null && oldId != newPosition.mediaItem?.mediaId &&
+                    oldPosition.positionMs > 0 && reason != Player.DISCONTINUITY_REASON_REMOVE) {
+                    Playback.rememberPosition(oldId, oldPosition.positionMs)
+                }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) savePosition()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) savePosition()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) savePosition()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -141,8 +172,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun savePosition() {
+        val time = resumeTime(player.currentPosition,player.duration,player.playbackState == Player.STATE_ENDED)
+        player.currentMediaItem?.let { item ->
+            if (player.playerError == null) Playback.rememberPosition(item.mediaId,time)
+        }
         prefs.edit().putInt("index", player.currentMediaItemIndex)
-            .putLong("position", if (player.playbackState == Player.STATE_ENDED) 0 else player.currentPosition)
+            .putLong("position", time)
             .apply()
     }
 
@@ -155,7 +190,9 @@ class PlaybackService : MediaSessionService() {
         }
         if (entries.isNotEmpty()) {
             val index = prefs.getInt("index", 0).coerceIn(entries.indices)
-            player.setMediaItems(entries, index, prefs.getLong("position", 0))
+            val time = prefs.getLong("position", 0)
+            if (time > 0) Playback.rememberPosition(entries[index].mediaId,time)
+            player.setMediaItems(entries, index, time)
             player.prepare()
         }
     }

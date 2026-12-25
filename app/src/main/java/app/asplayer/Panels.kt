@@ -116,7 +116,7 @@ fun Queue(player: Player, files: List<MediaItem>, index: Int, repeat: Int, dismi
         if (files.isEmpty()) Text("队列为空",Modifier.padding(vertical=24.dp),color=Muted)
         LazyColumn(Modifier.heightIn(max=440.dp),state=rememberLazyListState(index.coerceAtLeast(0))) {
             itemsIndexed(files) { i,file ->
-                Row(Modifier.fillMaxWidth().clickable { player.startAt(i); dismiss() }.padding(vertical=5.dp),
+                Row(Modifier.fillMaxWidth().clickable { player.startAt(i,resume=true); dismiss() }.padding(vertical=5.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     Text("${i+1}",Modifier.width(36.dp),color=if (i==index) Mint else Muted)
                     Text(file.mediaMetadata.title?.toString().orEmpty(), Modifier.weight(1f),

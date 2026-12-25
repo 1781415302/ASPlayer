@@ -150,10 +150,23 @@ fun MediaFolder.sorted(order: Order): Listing {
 
 fun LocalFile.asItem() = track(id.toUri(), name)
 
+fun resumeTime(position: Long, duration: Long, ended: Boolean): Long =
+    if (ended || position <= 0 || (duration > 0 && position >= duration)) 0 else position
+
 fun Player.playFolder(files: List<LocalFile>, start: Int) {
+    val selected = files[start]
+    val same = currentMediaItem?.mediaId == selected.id
+    val time = if (same && playerError == null) resumeTime(currentPosition,duration,playbackState == Player.STATE_ENDED)
+        else resumeTime(Playback.position(selected.id),selected.duration,false)
     repeatMode = Player.REPEAT_MODE_OFF
     shuffleModeEnabled = false
-    setMediaItems(files.map { it.asItem() }, start, 0)
+    if (same && playbackState != Player.STATE_ENDED && currentMediaItemIndex == start &&
+        files.size == mediaItemCount && files.indices.all { getMediaItemAt(it).mediaId == files[it].id }) {
+        if (playbackState == Player.STATE_IDLE) prepare()
+        play()
+        return
+    }
+    setMediaItems(files.map { it.asItem() }, start, time)
     prepare()
     play()
 }

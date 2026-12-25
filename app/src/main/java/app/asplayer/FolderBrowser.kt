@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
@@ -43,6 +44,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
+@NonSkippableComposable
 @Composable
 fun FolderBrowser(
     player: Player,
@@ -64,9 +66,21 @@ fun FolderBrowser(
         requested = true
     }
     var refresh by remember { mutableIntStateOf(0) }
+    var tools by remember { mutableStateOf<FileRequest?>(null) }
+    var checked by remember(path,video) { mutableStateOf(emptySet<String>()) }
+    tools?.let { request ->
+        FileTools(request,player) { changed ->
+            tools=null
+            if (changed) {
+                checked=emptySet()
+                refresh++
+            }
+        }
+    }
     LifecycleResumeEffect(Unit) {
         access = context.mediaAccess()
-        refresh++
+        // Returning from a picker or consent screen is still part of the edit.
+        if (tools == null) refresh++
         onPauseOrDispose {}
     }
     val sortKey = if (home) "folderOrder" else if (video) "videoOrder" else "audioOrder"
@@ -121,8 +135,6 @@ fun FolderBrowser(
     val listState = key(path,order) { rememberLazyListState() }
     val selected = player.currentMediaItem?.mediaId
     var settings by remember { mutableStateOf(false) }
-    var tools by remember { mutableStateOf<FileRequest?>(null) }
-    var checked by remember(path,video) { mutableStateOf(emptySet<String>()) }
     var searching by remember(path,video) { mutableStateOf(false) }
     var query by remember(path,video) { mutableStateOf("") }
     val visibleFiles = remember(listing,query) {
@@ -139,17 +151,6 @@ fun FolderBrowser(
     BackHandler(searching) { cancelSearch() }
     BackHandler(checked.isNotEmpty()) { checked=emptySet() }
     if (settings) AppSettings { settings=false }
-    tools?.let { request ->
-        val volume=request.parent.substringBefore('/')
-        val choices=folders.orEmpty().keys.filter { it.startsWith("$volume/") }.map { it.substringAfter('/') }
-        FileTools(request,player,choices) { changed ->
-            tools=null
-            if (changed) {
-                checked=emptySet()
-                refresh++
-            }
-        }
-    }
     val date = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     val category = if (video) "视频" else "音频"
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp)) {
@@ -279,6 +280,7 @@ fun FolderBrowser(
                                 Text(file.name,maxLines=2,overflow=TextOverflow.Ellipsis,
                                     color=if (selected==file.id) Mint else LocalContentColor.current)
                                 Text(info,color=Muted,fontSize=12.sp,lineHeight=18.sp)
+                                if (file.video) ResumeLabel(file.id)
                             }
                             if (checked.isNotEmpty()) Checkbox(file.id in checked,{ toggle() })
                             else IconButton({ tools=FileRequest(listOf(file),path) }) { Glyph(Symbol.More,"文件操作",Muted) }
@@ -288,30 +290,34 @@ fun FolderBrowser(
             }
         }
         val item = player.currentMediaItem
-        if (item != null) {
+        val background by Playback.background.collectAsStateWithLifecycle()
+        if (item != null && background && player.isPlaying) {
             Surface(onClick=showPlayer,color=Panel,shape=RoundedCornerShape(18.dp),
                 modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)) {
                 Row(Modifier.padding(horizontal=16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
                     Glyph(Symbol.Moon,color=Mint)
                     Spacer(Modifier.width(12.dp))
                     Text(item.mediaMetadata.title.toString(),modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                    val playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null
-                    IconButton(onClick={
-                        when {
-                            playing -> player.pause()
-                            player.playbackState == Player.STATE_ENDED -> player.startAt(0)
-                            else -> {
-                                if (player.playbackState == Player.STATE_IDLE) player.prepare()
-                                player.play()
-                            }
-                        }
-                    }) {
-                        Glyph(if (playing) Symbol.Pause else Symbol.Play, if (playing) "暂停" else "继续播放", Mint)
+                    IconButton(onClick={ player.pause() }) {
+                        Glyph(Symbol.Pause, "暂停", Mint)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ResumeLabel(id: String) {
+    var position by remember(id) { mutableLongStateOf(Playback.position(id)) }
+    DisposableEffect(id) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
+            if (key == id) position = Playback.position(id)
+        }
+        Playback.positions.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { Playback.positions.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    if (position>0) Text("上次播放至 ${clock(position)}",color=Mint,fontSize=12.sp)
 }
 
 @Composable

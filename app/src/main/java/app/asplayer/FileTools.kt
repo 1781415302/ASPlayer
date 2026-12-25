@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.LocalActivity
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -25,21 +27,33 @@ import kotlinx.coroutines.*
 private fun Player.applyChange(change: ChangedFile) {
     val id = change.source.id
     val legacyId = id.replace("/external_primary/","/external/")
+    val newId = change.newId ?: id
+    if (newId != id && change.newName != null) {
+        val time = if (currentMediaItem?.mediaId in listOf(id,legacyId)) currentPosition else Playback.position(id)
+        Playback.rememberPosition(newId,time)
+    }
+    if (change.newName==null || newId!=id) {
+        Playback.rememberPosition(id,0)
+        Playback.rememberPosition(legacyId,0)
+    }
     for (i in mediaItemCount-1 downTo 0) {
         val item = getMediaItemAt(i)
         if (item.mediaId != id && item.mediaId != legacyId) continue
         if (change.newName == null) {
             if (currentMediaItemIndex == i) pause()
             removeMediaItem(i)
-        } else if (item.mediaMetadata.title != change.newName) {
-            replaceMediaItem(i,change.source.copy(name=change.newName).asItem())
+        } else if (item.mediaMetadata.title != change.newName || newId != id) {
+            val active = i == currentMediaItemIndex
+            val position = currentPosition
+            replaceMediaItem(i,change.source.copy(id=newId,name=change.newName).asItem())
+            if (active) seekTo(i,position)
         }
     }
 }
 
 @Composable
 fun FileTools(
-    request: FileRequest, player: Player, destinations: List<String>,
+    request: FileRequest, player: Player,
     close: (refresh: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -48,28 +62,46 @@ fun FileTools(
     val first = files.first()
     val single = files.size==1
     val label = if (single) first.name else "已选 ${files.size} 项"
-    val folder = request.parent.substringAfter('/',"")
     var action by remember { mutableStateOf(request.operation) }
+    var destination by remember { mutableStateOf<Uri?>(null) }
+    var subfolder by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    val activity = LocalActivity.current as MainActivity
+    fun chooseFolder() {
+        activity.selectDirectory(destination) { uri ->
+            if (uri != null) {
+                destination = uri
+                subfolder = ""
+                action = FileCommand.MOVE
+            }
+        }
+    }
     var permission by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val sender = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+    val sender = rememberLauncherForActivityResult(remember { ActivityResultContracts.StartIntentSenderForResult() }) {
         permission?.complete(it.resultCode == Activity.RESULT_OK)
     }
-    val legacy = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission?.complete(it) }
+    val legacy = rememberLauncherForActivityResult(remember { ActivityResultContracts.RequestPermission() }) { permission?.complete(it) }
     fun toast(message: String) = Toast.makeText(context,message,Toast.LENGTH_LONG).show()
     fun run(input: String) {
         busy = true
         scope.launch {
             try {
-                val result = context.changeFiles(request.copy(operation=action),input,{ intent ->
+                val authorize: suspend (android.content.IntentSender?) -> Boolean = { intent ->
                     val waiting = CompletableDeferred<Boolean>()
                     permission = waiting
                     if (intent == null) legacy.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     else sender.launch(IntentSenderRequest.Builder(intent).build())
                     waiting.await()
-                }) { player.applyChange(it) }
+                }
+                val operation = request.copy(operation=action)
+                val result = if (action==FileCommand.MOVE) {
+                    context.moveFiles(operation,requireNotNull(destination),subfolder,authorize,
+                        { status=it },{ player.applyChange(it) })
+                } else context.changeFiles(operation,input,authorize) { player.applyChange(it) }
                 toast(result)
             } catch (e: CancellationException) { throw e }
+            catch (e: java.io.IOException) { toast(e.message ?: "文件读写失败") }
             catch (_: Exception) { toast("无法完成操作，请检查存储权限。") }
             finally { busy=false; close(true) }
         }
@@ -77,11 +109,11 @@ fun FileTools(
     val ext = first.name.substringAfterLast('.', "")
     val suffix = if (ext.isEmpty()) "" else ".$ext"
     var name by remember { mutableStateOf(first.name.removeSuffix(suffix)) }
-    val defaultRoot = if (first.video) "Movies" else "Music"
-    var destination by remember { mutableStateOf(defaultRoot + "/ASMR") }
+    val path = destination?.let { folderPath(it) }?.let { if (subfolder.isEmpty()) it else "$it/$subfolder" }
     val valid = when (action) {
         FileCommand.RENAME -> validSegment(name) && name+suffix!=first.name
-        FileCommand.MOVE -> validFolder(destination) && !folder.equals(destination,ignoreCase=true)
+        FileCommand.MOVE -> destination!=null && (subfolder.isEmpty() || validSegment(subfolder)) &&
+            !request.parent.equals(path,ignoreCase=true)
         else -> true
     }
     val trash = Build.VERSION.SDK_INT >= 30
@@ -98,6 +130,7 @@ fun FileTools(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             if (busy) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (status.isNotEmpty()) Text(status,Modifier.padding(top=10.dp))
             } else when (action) {
                 FileCommand.MENU -> {
                     TextButton({
@@ -129,7 +162,7 @@ fun FileTools(
                         close(false)
                     }) { Text("分享") }
                     if (single) TextButton({ action=FileCommand.RENAME }) { Text("重命名") }
-                    TextButton({ action=FileCommand.MOVE }) { Text("移动到文件夹") }
+                    TextButton({ chooseFolder() }) { Text("移动到文件夹") }
                     TextButton({ action=FileCommand.DETAILS }) { Text("文件信息") }
                     TextButton({ action=FileCommand.DELETE }) { Text(deleteLabel,color=MaterialTheme.colorScheme.error) }
                 }
@@ -138,12 +171,18 @@ fun FileTools(
                     Text("保留扩展名，不覆盖同名文件。")
                 }
                 FileCommand.MOVE -> {
-                    Text("同一存储空间内移动，可选择已有目录，或输入新目录路径。")
-                    OutlinedTextField(destination,{ destination=it },label={ Text("目标目录") },singleLine=true,
+                    Text(label)
+                    Text(folderLabel(requireNotNull(destination)),color=Mint,modifier=Modifier.padding(top=10.dp))
+                    TextButton({ chooseFolder() }) { Text("重新选择文件夹") }
+                    OutlinedTextField(subfolder,{ subfolder=it },label={ Text("新建子文件夹（可选）") },singleLine=true,
+                        isError=subfolder.isNotEmpty() && !validSegment(subfolder),
                         modifier=Modifier.fillMaxWidth().padding(vertical=10.dp))
-                    (listOf(defaultRoot)+destinations).distinct().filter { it.isNotEmpty() && it!=folder }.forEach { path ->
-                        TextButton({ destination=path }) { Text(path) }
-                    }
+                    Text(when {
+                        request.parent.equals(path,true) -> "已在此目录，请选择其他位置或新建子文件夹。"
+                        directMove(request,path) -> "同名文件会跳过。"
+                        trash -> "复制并校验后，系统将请求把原文件移入回收站。取消时两份文件都会保留。"
+                        else -> "复制并校验后将永久删除原文件。同名文件会跳过。"
+                    })
                 }
                 FileCommand.DELETE -> {
                     Text(label)
@@ -159,7 +198,7 @@ fun FileTools(
         }
     },confirmButton={
         if (!busy && action!=FileCommand.MENU && action!=FileCommand.DETAILS)
-            TextButton(enabled=valid,onClick={ run(if (action==FileCommand.RENAME) name+suffix else destination) }) {
+            TextButton(enabled=valid,onClick={ run(if (action==FileCommand.RENAME) name+suffix else "") }) {
                 Text(when (action) {
                     FileCommand.MOVE -> "确认移动"
                     FileCommand.RENAME -> "保存"

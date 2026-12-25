@@ -32,6 +32,23 @@ class MainActivity : ComponentActivity() {
     private var player by mutableStateOf<MediaController?>(null)
     private var connectionError by mutableStateOf(false)
     private var pending by mutableStateOf(false)
+    private var folderResult: ((Uri?) -> Unit)? = null
+    private val directoryPicker = registerForActivityResult(LocalDirectory()) { uri ->
+        val result = folderResult
+        folderResult = null
+        result?.invoke(uri)
+    }
+
+    fun selectDirectory(initial: Uri?, result: (Uri?) -> Unit) {
+        folderResult = result
+        try {
+            directoryPicker.launch(initial)
+        } catch (_: android.content.ActivityNotFoundException) {
+            folderResult = null
+            Toast.makeText(this,"无法打开系统目录选择器",Toast.LENGTH_LONG).show()
+        }
+    }
+
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@registerForActivityResult
         lifecycleScope.launch {
@@ -48,7 +65,7 @@ class MainActivity : ComponentActivity() {
             val startPlayback = start == 0 || p.playbackState == Player.STATE_ENDED
             p.addMediaItems(entries)
             if (startPlayback) {
-                p.seekToDefaultPosition(start)
+                p.seekTo(start, Playback.position(entries.first().mediaId))
                 p.prepare()
                 p.play()
                 browsing = false

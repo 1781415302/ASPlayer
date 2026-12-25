@@ -25,6 +25,7 @@ internal class VideoGestures(
     private val activity: Activity,
     private val player: Player,
     private val tap: () -> Unit,
+    private val dim: (Float) -> Unit,
     private val hint: (String?) -> Unit
 ) : GestureDetector.SimpleOnGestureListener() {
     private val audio = activity.getSystemService(AudioManager::class.java)
@@ -35,6 +36,7 @@ internal class VideoGestures(
     private var height = 1
     private var volume = 0
     private var brightness = 0f
+    private var level: Float? = null
     private var position = 0L
     private var drag = Drag.NONE
     private enum class Drag { NONE, SEEK, LIGHT, VOLUME }
@@ -91,8 +93,9 @@ internal class VideoGestures(
                 else -> Drag.VOLUME
             }
             volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            brightness = activity.window.attributes.screenBrightness.takeIf { it >= 0 }
+            val initial = activity.window.attributes.screenBrightness.takeIf { it >= 0 }
                 ?: (Settings.System.getInt(activity.contentResolver,Settings.System.SCREEN_BRIGHTNESS,128)/255f)
+            brightness = level ?: (DIM_RANGE + initial.coerceIn(0f,1f)*(1f-DIM_RANGE))
         }
         val delta = y / height * 1.45f
         when (drag) {
@@ -105,9 +108,12 @@ internal class VideoGestures(
                 hint("${clock(target)}  /  ${clock(duration)}    ${if (target>=position) "+" else "−"}${abs(target-position)/1000}s")
             }
             Drag.LIGHT -> {
-                val value = (brightness+delta).coerceIn(0.02f,1f)
-                activity.window.attributes = activity.window.attributes.apply { screenBrightness = value }
-                hint("亮度  ${(value*100).roundToInt()}%")
+                val value = (brightness+delta).coerceIn(0f,1f)
+                level = value
+                val (hardware,overlay) = displayBrightness(value)
+                activity.window.attributes = activity.window.attributes.apply { screenBrightness = hardware }
+                dim(overlay)
+                hint(if (value==0f) "亮度 0% · 左侧上滑恢复" else "亮度  ${(value*100).roundToInt().coerceAtLeast(1)}%")
             }
             Drag.VOLUME -> {
                 val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -136,3 +142,10 @@ internal class VideoGestures(
 }
 
 fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0") + "×"
+
+private const val DIM_RANGE = 0.2f
+
+// Below the panel's minimum, attenuate just the video. Touch controls stay reachable.
+fun displayBrightness(level: Float): Pair<Float, Float> =
+    ((level - DIM_RANGE) / (1f-DIM_RANGE)).coerceIn(0f,1f) to
+        (1f - level / DIM_RANGE).coerceIn(0f,1f)

@@ -46,9 +46,11 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
     var locked by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(0) }
     var hint by remember { mutableStateOf<String?>(null) }
+    var dim by remember { mutableFloatStateOf(0f) }
+    val background by Playback.background.collectAsStateWithLifecycle()
     var touch by remember { mutableIntStateOf(0) }
     val gesture = remember(player) {
-        VideoGestures(activity,player,{ controls = !controls },{ hint=it })
+        VideoGestures(activity,player,{ controls = !controls },{ dim=it },{ hint=it })
     }
     SideEffect { gesture.locked = locked }
     LifecycleStartEffect(gesture) {
@@ -103,6 +105,7 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
             it.player=player
             it.resizeMode=modes[fit]
         })
+        if (dim>0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=dim)))
         var bounds by remember { mutableStateOf(IntSize.Zero) }
         Box(Modifier.fillMaxSize().onSizeChanged { bounds=it }.pointerInteropFilter {
             gesture.handle(it,bounds.width,bounds.height)
@@ -117,6 +120,12 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
                 .displayCutoutPadding().padding(horizontal=8.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(back) { Glyph(Symbol.Arrow,"返回",Color.White) }
                 Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White,fontSize=16.sp)
+                TextButton({
+                    Playback.setBackground(activity,!background)
+                    touch++
+                },contentPadding=PaddingValues(horizontal=8.dp)) {
+                    Text(if (background) "后台开" else "后台关",color=if (background) Mint else Color.White)
+                }
                 IconButton({ menu(Sheet.Sound) }) { Glyph(Symbol.Tune,"音效",Color.White) }
                 IconButton({ menu(Sheet.Timer) }) { Glyph(Symbol.Time,"定时",Color.White) }
                 IconButton({ menu(Sheet.Options) }) { Glyph(Symbol.More,"播放选项",Color.White) }
@@ -202,6 +211,7 @@ fun PlaybackSpeed(player: Player, close: () -> Unit) {
 fun PlaybackOptions(player: Player, settings: () -> Unit, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=12.dp)) {
         Text("播放选项",style=MaterialTheme.typography.titleLarge)
+        TextButton({ player.seekTo(0L); player.play(); close() }) { Text("从头播放") }
         TextButton({ Playback.audioOnly.value=true; close() }) { Text("仅播放声音") }
         TextButton(settings) { Text("手势、后台播放与更新") }
         for (type in listOf(C.TRACK_TYPE_AUDIO,C.TRACK_TYPE_TEXT)) {

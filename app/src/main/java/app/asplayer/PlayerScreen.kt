@@ -35,8 +35,9 @@ fun clock(ms: Long): String {
     return if (hours > 0) "$hours:$tail" else tail
 }
 
-fun Player.startAt(index: Int) {
-    seekToDefaultPosition(index)
+fun Player.startAt(index: Int, resume: Boolean = false) {
+    val saved = if (resume) Playback.position(getMediaItemAt(index).mediaId) else 0L
+    if (!resume || currentMediaItemIndex != index || playbackState == Player.STATE_ENDED) seekTo(index,saved)
     if (playbackState == Player.STATE_IDLE) prepare()
     play()
 }
@@ -85,7 +86,7 @@ fun PlayerScreen(
     val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
     val error = player.playerError
     fun leave() {
-        if (video && !Playback.background.value) player.pause()
+        if (!Playback.background.value) player.pause()
         browse(true)
     }
     BackHandler { leave() }
@@ -101,7 +102,7 @@ fun PlayerScreen(
                 Text("ASPlayer",fontSize=22.sp, fontWeight=FontWeight.SemiBold,letterSpacing=(-.6).sp)
                 Spacer(Modifier.weight(1f))
                 IconButton({ sheet=Sheet.Settings }) { Glyph(Symbol.More,"播放设置") }
-                FilledTonalButton(onClick = { browse(true) }, enabled = !importing,
+                FilledTonalButton(onClick = { leave() }, enabled = !importing,
                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = Panel,contentColor = Mint),
                     contentPadding = PaddingValues(horizontal=16.dp)) {
                     Glyph(Symbol.Folder,size=18)
