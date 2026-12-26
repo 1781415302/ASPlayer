@@ -28,13 +28,14 @@ private fun Player.applyChange(change: ChangedFile) {
     val id = change.source.id
     val legacyId = id.replace("/external_primary/","/external/")
     val newId = change.newId ?: id
+    val history = Playback.history
+    val old = if (history[id] != WatchRecord()) history[id] else history[legacyId]
     if (newId != id && change.newName != null) {
-        val time = if (currentMediaItem?.mediaId in listOf(id,legacyId)) currentPosition else Playback.position(id)
-        Playback.rememberPosition(newId,time)
+        val time = if (currentMediaItem?.mediaId in listOf(id,legacyId)) currentPosition else old.position
+        history.set(newId,old.copy(position=time))
     }
     if (change.newName==null || newId!=id) {
-        Playback.rememberPosition(id,0)
-        Playback.rememberPosition(legacyId,0)
+        history.edit(listOf(id,legacyId),WatchEdit.RESET)
     }
     for (i in mediaItemCount-1 downTo 0) {
         val item = getMediaItemAt(i)
@@ -83,6 +84,16 @@ fun FileTools(
     }
     val legacy = rememberLauncherForActivityResult(remember { ActivityResultContracts.RequestPermission() }) { permission?.complete(it) }
     fun toast(message: String) = Toast.makeText(context,message,Toast.LENGTH_LONG).show()
+    fun mark(edit: WatchEdit) {
+        val ids = files.map { it.id }
+        if (player.currentMediaItem?.mediaId in ids) {
+            player.pause()
+            player.seekTo(0L)
+        }
+        Playback.history.edit(ids,edit)
+        toast("已更新 ${ids.size} 项")
+        close(false)
+    }
     fun run(input: String) {
         busy = true
         scope.launch {
@@ -133,6 +144,21 @@ fun FileTools(
                 if (status.isNotEmpty()) Text(status,Modifier.padding(top=10.dp))
             } else when (action) {
                 FileCommand.MENU -> {
+                    val history = Playback.history
+                    if (files.any { !history[it.id].finished || history[it.id].position>0 }) {
+                        TextButton({ mark(WatchEdit.FINISH) }) {
+                            Text(if (first.video) "标记为已看完" else "标记为已听完")
+                        }
+                    }
+                    if (files.any { history[it.id] != WatchRecord() }) {
+                        TextButton({ mark(WatchEdit.RESET) }) {
+                            Text(if (first.video) "标记为未观看" else "标记为未收听")
+                        }
+                    }
+                    if (files.any { history[it.id].position>0 }) {
+                        TextButton({ mark(WatchEdit.CLEAR_POSITION) }) { Text("清除播放进度") }
+                    }
+                    HorizontalDivider()
                     TextButton({
                         val start = if (player.mediaItemCount>0) player.currentMediaItemIndex+1 else 0
                         player.addMediaItems(start,files.map { it.asItem() })
@@ -162,7 +188,7 @@ fun FileTools(
                         close(false)
                     }) { Text("分享") }
                     if (single) TextButton({ action=FileCommand.RENAME }) { Text("重命名") }
-                    TextButton({ chooseFolder() }) { Text("移动到文件夹") }
+                    if (request.parent.isNotEmpty()) TextButton({ chooseFolder() }) { Text("移动到文件夹") }
                     TextButton({ action=FileCommand.DETAILS }) { Text("文件信息") }
                     TextButton({ action=FileCommand.DELETE }) { Text(deleteLabel,color=MaterialTheme.colorScheme.error) }
                 }

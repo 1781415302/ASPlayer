@@ -53,11 +53,15 @@ fun FolderBrowser(
     navigate: (String) -> Unit,
     showPlayer: () -> Unit,
     importing: Boolean,
-    pickFiles: () -> Unit
+    pickFiles: () -> Unit,
+    filter: WatchFilter,
+    onFilter: (WatchFilter) -> Unit
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("folders", Context.MODE_PRIVATE) }
     val home = path.isEmpty()
+    val grid = home && filter == WatchFilter.ALL
+    val history = Playback.history
     var video by remember { mutableStateOf(prefs.getBoolean("video", true)) }
     var access by remember { mutableStateOf(context.mediaAccess()) }
     var requested by remember { mutableStateOf(false) }
@@ -71,8 +75,8 @@ fun FolderBrowser(
     tools?.let { request ->
         FileTools(request,player) { changed ->
             tools=null
+            checked=emptySet()
             if (changed) {
-                checked=emptySet()
                 refresh++
             }
         }
@@ -83,7 +87,7 @@ fun FolderBrowser(
         if (tools == null) refresh++
         onPauseOrDispose {}
     }
-    val sortKey = if (home) "folderOrder" else if (video) "videoOrder" else "audioOrder"
+    val sortKey = if (grid) "folderOrder" else if (video) "videoOrder" else "audioOrder"
     var order by remember(sortKey) {
         val fallback = prefs.getString("order",Order.NAME.name)
         mutableStateOf(Order.valueOf(prefs.getString(sortKey, fallback)!!))
@@ -118,12 +122,12 @@ fun FolderBrowser(
     LaunchedEffect(library, path, video) {
         if (library != null && folder == null) navigate("")
     }
-    var reorder by remember(path,video) { mutableStateOf(false) }
+    var reorder by remember(path,video,filter) { mutableStateOf(false) }
     val latestQueue by rememberUpdatedState(queue)
-    val listing by key(folder, order) {
+    val listing by key(folder, order, grid) {
         produceState<Listing?>(null) {
             if (folder == null) return@produceState
-            val sorted = withContext(Dispatchers.Default) { folder.sorted(order) }
+            val sorted = withContext(Dispatchers.Default) { folder.sorted(order,flatten=home && !grid) }
             if (reorder) {
                 player.reorderFolder(sorted.files, latestQueue)
                 reorder = false
@@ -132,13 +136,13 @@ fun FolderBrowser(
         }
     }
     val gridState = key(video) { rememberLazyGridState() }
-    val listState = key(path,order) { rememberLazyListState() }
+    val listState = key(path,order,filter,video) { rememberLazyListState() }
     val selected = player.currentMediaItem?.mediaId
     var settings by remember { mutableStateOf(false) }
     var searching by remember(path,video) { mutableStateOf(false) }
     var query by remember(path,video) { mutableStateOf("") }
-    val visibleFiles = remember(listing,query) {
-        listing?.files.orEmpty().filter { it.name.contains(query.trim(),ignoreCase=true) }
+    val visibleFiles by remember(listing,query,filter) {
+        derivedStateOf { filteredFiles(listing?.files.orEmpty(),filter,query,history::get) }
     }
     val visibleFolders = remember(listing,query) {
         listing?.folders.orEmpty().filter { it.location.contains(query.trim(),ignoreCase=true) }
@@ -148,6 +152,7 @@ fun FolderBrowser(
         searching=false
         query=""
     }
+    BackHandler(filter!=WatchFilter.ALL) { onFilter(WatchFilter.ALL) }
     BackHandler(searching) { cancelSearch() }
     BackHandler(checked.isNotEmpty()) { checked=emptySet() }
     if (settings) AppSettings { settings=false }
@@ -159,11 +164,14 @@ fun FolderBrowser(
                 IconButton({ checked=emptySet() }) { Glyph(Symbol.Close,"取消选择") }
                 Text("已选 ${selection.size} 项",Modifier.weight(1f))
                 TextButton({ checked=visibleFiles.map { it.id }.toSet() }) { Text("全选") }
-                TextButton({ tools=FileRequest(selection,path) },enabled=selection.isNotEmpty()) { Text("操作") }
+                TextButton({
+                    val parent = selection.first().parent.takeIf { p -> selection.all { it.parent == p } }.orEmpty()
+                    tools=FileRequest(selection,parent)
+                },enabled=selection.isNotEmpty()) { Text("操作") }
             } else if (searching) {
                 val focus=remember { FocusRequester() }
                 OutlinedTextField(query,{ query=it },singleLine=true,
-                    placeholder={ Text(if (home) "搜索文件夹或路径" else "搜索文件名") },
+                    placeholder={ Text(if (grid) "搜索文件夹或路径" else "搜索文件名") },
                     modifier=Modifier.weight(1f).focusRequester(focus))
                 LaunchedEffect(Unit) { focus.requestFocus() }
                 TextButton({ cancelSearch() }) { Text("取消") }
@@ -188,9 +196,10 @@ fun FolderBrowser(
                 for (isVideo in listOf(true,false)) {
                     val active = video == isVideo
                     Surface(onClick={
+                        onFilter(WatchFilter.ALL)
                         video = isVideo
                         prefs.edit { putBoolean("video",video) }
-                    },modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp),
+                    },enabled=checked.isEmpty(),modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp),
                         color=if (active) Mint else Color.Transparent,contentColor=if (active) Night else Muted) {
                         Row(Modifier.height(46.dp),horizontalArrangement=Arrangement.Center,
                             verticalAlignment=Alignment.CenterVertically) {
@@ -228,16 +237,22 @@ fun FolderBrowser(
             }
         }
         if (available) {
+            WatchFilters(video,filter,checked.isEmpty()) {
+                if (home && (grid || it==WatchFilter.ALL)) cancelSearch()
+                onFilter(it)
+            }
             Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                val count = if (home) visibleFolders.sumOf { it.count } else visibleFiles.size
+                val count = if (grid) visibleFolders.sumOf { it.count } else visibleFiles.size
                 Text(when {
                     folder == null -> "正在读取"
-                    home -> "${visibleFolders.size} 个文件夹 · $count 个$category"
+                    grid -> "${visibleFolders.size} 个文件夹 · $count 个$category"
                     else -> "$count 个$category"
                 },color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f))
-                SortMenu(order) { next ->
+                if (filter==WatchFilter.RECENT) {
+                    Text("按播放时间倒序",color=Muted,fontSize=13.sp,modifier=Modifier.padding(vertical=12.dp))
+                } else SortMenu(order) { next ->
                     if (next != order) {
-                        reorder = !home
+                        reorder = !home && filter==WatchFilter.ALL && query.isBlank()
                         order = next
                         prefs.edit { putString(sortKey, next.name) }
                     }
@@ -250,8 +265,13 @@ fun FolderBrowser(
                 !available -> Glyph(Symbol.Folder,color=Panel,size=112)
                 failed -> TextButton({ refresh++ }) { Text("媒体库读取失败，点击重试") }
                 data == null -> CircularProgressIndicator()
-                visibleFiles.isEmpty() && visibleFolders.isEmpty() -> Text(if (query.isBlank()) "没有找到可访问的$category" else "没有匹配结果",color=Muted)
-                home -> LazyVerticalGrid(GridCells.Adaptive(148.dp),Modifier.fillMaxSize(),state=gridState,
+                visibleFiles.isEmpty() && visibleFolders.isEmpty() -> Text(when {
+                    query.isNotBlank() -> "没有匹配结果"
+                    filter==WatchFilter.RECENT -> "还没有播放记录"
+                    filter!=WatchFilter.ALL -> "没有符合条件的$category"
+                    else -> "没有找到可访问的$category"
+                },color=Muted)
+                grid -> LazyVerticalGrid(GridCells.Adaptive(148.dp),Modifier.fillMaxSize(),state=gridState,
                     horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
                     contentPadding=PaddingValues(bottom=16.dp)) {
                     items(visibleFolders,key={ it.path }) { dir ->
@@ -260,10 +280,13 @@ fun FolderBrowser(
                 }
                 else -> LazyColumn(Modifier.fillMaxSize(),state=listState) {
                     itemsIndexed(visibleFiles,key={ _,file -> file.id }) { i,file ->
+                        val record = history[file.id]
                         val info = listOfNotNull(
+                            if (home) file.parent.substringAfterLast('/') else null,
                             if (!file.video && file.duration>0) clock(file.duration) else null,
-                            if (file.modified > 0) date.format(file.modified) else null,
-                            Formatter.formatShortFileSize(context,file.bytes)
+                            if (filter==WatchFilter.RECENT) date.format(record.lastPlayed)
+                            else if (file.modified > 0) date.format(file.modified) else null,
+                            if (!home) Formatter.formatShortFileSize(context,file.bytes) else null
                         ).joinToString("   ·   ")
                         fun toggle() {
                             checked=if (file.id in checked) checked-file.id else checked+file.id
@@ -274,16 +297,16 @@ fun FolderBrowser(
                                 showPlayer()
                             }
                         }).padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Cover(file)
+                            ProgressCover(file,record)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(file.name,maxLines=2,overflow=TextOverflow.Ellipsis,
                                     color=if (selected==file.id) Mint else LocalContentColor.current)
-                                Text(info,color=Muted,fontSize=12.sp,lineHeight=18.sp)
-                                if (file.video) ResumeLabel(file.id)
+                                Text(info,color=Muted,fontSize=12.sp,lineHeight=18.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                ResumeLabel(record,video)
                             }
                             if (checked.isNotEmpty()) Checkbox(file.id in checked,{ toggle() })
-                            else IconButton({ tools=FileRequest(listOf(file),path) }) { Glyph(Symbol.More,"文件操作",Muted) }
+                            else IconButton({ tools=FileRequest(listOf(file),file.parent) }) { Glyph(Symbol.More,"文件操作",Muted) }
                         }
                     }
                 }
@@ -308,20 +331,8 @@ fun FolderBrowser(
 }
 
 @Composable
-private fun ResumeLabel(id: String) {
-    var position by remember(id) { mutableLongStateOf(Playback.position(id)) }
-    DisposableEffect(id) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
-            if (key == id) position = Playback.position(id)
-        }
-        Playback.positions.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { Playback.positions.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    if (position>0) Text("上次播放至 ${clock(position)}",color=Mint,fontSize=12.sp)
-}
-
-@Composable
 private fun FolderCard(folder: MediaFolder, video: Boolean, open: () -> Unit) {
+    val done = folder.files.count { Playback.history[it.id].finished }
     val tint = if (video) Color(0xFFB9C8FA) else Mint
     Surface(onClick=open,shape=RoundedCornerShape(20.dp),color=Panel) {
         Column(Modifier.fillMaxWidth().padding(15.dp)) {
@@ -340,6 +351,7 @@ private fun FolderCard(folder: MediaFolder, video: Boolean, open: () -> Unit) {
             Text(folder.name,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
             Text(folder.location.substringBeforeLast('/',"存储根目录"),color=Muted,fontSize=12.sp,
                 maxLines=1,overflow=TextOverflow.Ellipsis)
+            FolderSummary(done,folder.count,video)
         }
     }
 }

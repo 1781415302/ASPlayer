@@ -169,6 +169,7 @@ fun AppSettings(close: () -> Unit) {
                 })
             }
             Text("关闭后，切换应用、锁屏或退出应用会暂停播放。",style=MaterialTheme.typography.bodySmall)
+            SkipFinishedSwitch()
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("按视频方向全屏",Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurface)
                 Switch(autoRotate,onCheckedChange={

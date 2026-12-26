@@ -103,6 +103,15 @@ fun SoundControls(sound: Sound, playing: Boolean) {
 }
 
 @Composable
+fun SkipFinishedSwitch() {
+    val history = Playback.history
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Text("顺序连播跳过已看完 / 已听完",Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurface)
+        Switch(history.skipFinished,onCheckedChange=history::skip)
+    }
+}
+
+@Composable
 fun Queue(player: Player, files: List<MediaItem>, index: Int, repeat: Int, dismiss: () -> Unit, add: () -> Unit) {
     var clearing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=24.dp)) {
@@ -113,6 +122,7 @@ fun Queue(player: Player, files: List<MediaItem>, index: Int, repeat: Int, dismi
             TextButton(add) { Text("添加文件") }
         }
         Options(listOf("顺序播放","单曲循环","列表循环"),repeat) { player.repeatMode=it }
+        if (repeat == Player.REPEAT_MODE_OFF) SkipFinishedSwitch()
         if (files.isEmpty()) Text("队列为空",Modifier.padding(vertical=24.dp),color=Muted)
         LazyColumn(Modifier.heightIn(max=440.dp),state=rememberLazyListState(index.coerceAtLeast(0))) {
             itemsIndexed(files) { i,file ->
@@ -121,6 +131,7 @@ fun Queue(player: Player, files: List<MediaItem>, index: Int, repeat: Int, dismi
                     Text("${i+1}",Modifier.width(36.dp),color=if (i==index) Mint else Muted)
                     Text(file.mediaMetadata.title?.toString().orEmpty(), Modifier.weight(1f),
                         maxLines=2,overflow=TextOverflow.Ellipsis,color=if(i==index) Mint else Color.White)
+                    if (Playback.history[file.mediaId].finished) Glyph(Symbol.Check,"已完成",Mint,17)
                     IconButton({ player.removeMediaItem(i) }) { Glyph(Symbol.Close,"移出队列",Muted,19) }
                 }
             }

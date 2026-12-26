@@ -45,7 +45,8 @@ data class LocalFile(
     val modified: Long,
     val bytes: Long,
     val video: Boolean,
-    val duration: Long
+    val duration: Long,
+    val parent: String = ""
 )
 
 class MediaFolder(val path: String) {
@@ -104,8 +105,6 @@ suspend fun Context.mediaFolders(access: MediaAccess): MediaLibrary {
                     val volume = it.getString(5) ?: "external_primary"
                     if (video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Audio.Media.getContentUri(volume)
                 } else uri
-                val file = LocalFile(ContentUris.withAppendedId(collection, it.getLong(0)).toString(),
-                    name, it.getLong(2)*1000L, it.getLong(3).coerceAtLeast(0), video, it.getLong(columns.lastIndex))
                 val path = if (modern) {
                     val volume = it.getString(5) ?: "external_primary"
                     volume + "/" + it.getString(4).orEmpty()
@@ -114,7 +113,10 @@ suspend fun Context.mediaFolders(access: MediaAccess): MediaLibrary {
                     parent.replaceFirst(legacyRoot, "external_primary")
                         .removePrefix("/storage/").trimStart('/')
                 }
-                library.add(path.trim('/').ifEmpty { "external_primary" }, file)
+                val folder = path.trim('/').ifEmpty { "external_primary" }
+                val file = LocalFile(ContentUris.withAppendedId(collection, it.getLong(0)).toString(),
+                    name, it.getLong(2)*1000L, it.getLong(3).coerceAtLeast(0), video, it.getLong(columns.lastIndex),folder)
+                library.add(folder, file)
             }
         }
     }
@@ -129,7 +131,7 @@ enum class Order(val label: String, val descending: Boolean) {
 
 data class Listing(val folders: List<MediaFolder>, val files: List<LocalFile>)
 
-fun MediaFolder.sorted(order: Order): Listing {
+fun MediaFolder.sorted(order: Order, flatten: Boolean = false): Listing {
     val words = Collator.getInstance(ULocale("zh_Hans_CN@collation=pinyin")) as RuleBasedCollator
     words.numericCollation = true
     words.strength = Collator.SECONDARY
@@ -142,9 +144,10 @@ fun MediaFolder.sorted(order: Order): Listing {
         }
         return (if (order.descending) cmp.reversed() else cmp).then(names)
     }
+    val source = if (flatten) children.flatMap { it.files } else files
     return Listing(
-        children.sortedWith(byField<MediaFolder>({ it.name }, { it.modified }, { it.bytes }).thenBy { it.path }),
-        files.sortedWith(byField<LocalFile>({ it.name }, { it.modified }, { it.bytes }).thenBy { it.id })
+        if (flatten) emptyList() else children.sortedWith(byField<MediaFolder>({ it.name }, { it.modified }, { it.bytes }).thenBy { it.path }),
+        source.sortedWith(byField<LocalFile>({ it.name }, { it.modified }, { it.bytes }).thenBy { it.id })
     )
 }
 
@@ -156,11 +159,20 @@ fun resumeTime(position: Long, duration: Long, ended: Boolean): Long =
 fun Player.playFolder(files: List<LocalFile>, start: Int) {
     val selected = files[start]
     val same = currentMediaItem?.mediaId == selected.id
-    val time = if (same && playerError == null) resumeTime(currentPosition,duration,playbackState == Player.STATE_ENDED)
+    // Replacing the entire queue reports REMOVE rather than a normal track change.
+    if (!same && isPlaying) {
+        currentMediaItem?.mediaId?.let { id ->
+            val record = Playback.history[id]
+            val position = currentPosition
+            Playback.history.set(id, if (nearEnd(position,duration)) record.edit(WatchEdit.FINISH)
+                else record.copy(position=resumeTime(position,duration,false)))
+        }
+    }
+    val time = if (same && playerError == null && currentPosition > 0) resumeTime(currentPosition,duration,playbackState == Player.STATE_ENDED)
         else resumeTime(Playback.position(selected.id),selected.duration,false)
     repeatMode = Player.REPEAT_MODE_OFF
     shuffleModeEnabled = false
-    if (same && playbackState != Player.STATE_ENDED && currentMediaItemIndex == start &&
+    if (same && (time == 0L || currentPosition>0) && playbackState != Player.STATE_ENDED && currentMediaItemIndex == start &&
         files.size == mediaItemCount && files.indices.all { getMediaItemAt(it).mediaId == files[it].id }) {
         if (playbackState == Player.STATE_IDLE) prepare()
         play()

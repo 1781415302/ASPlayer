@@ -66,8 +66,9 @@ fun PlayerScreen(
         onStopOrDispose { Playback.visible.value = false }
     }
     val list = remember(revision) { List(player.mediaItemCount) { player.getMediaItemAt(it) } }
+    var filter by remember(folderPath) { mutableStateOf(WatchFilter.ALL) }
     if (browsing) {
-        FolderBrowser(player, list, folderPath, navigate, { browse(false) }, importing, open)
+        FolderBrowser(player, list, folderPath, navigate, { browse(false) }, importing, open,filter) { filter=it }
         return
     }
     val index = player.currentMediaItemIndex

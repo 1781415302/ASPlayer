@@ -2,7 +2,6 @@ package app.asplayer
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.content.SharedPreferences
 import androidx.core.content.edit
 import android.net.Uri
 import android.os.SystemClock
@@ -27,13 +26,8 @@ fun track(uri: Uri, name: String) = MediaItem.Builder()
     .build()
 
 object Playback {
-    lateinit var positions: SharedPreferences
-    fun rememberPosition(id: String, time: Long) {
-        positions.edit {
-            if (time > 0) putLong(id,time) else remove(id)
-        }
-    }
-    fun position(id: String) = positions.getLong(id,0L)
+    lateinit var history: WatchHistory
+    fun position(id: String) = history[id].position
     fun setBackground(context: android.content.Context, enabled: Boolean) {
         background.value = enabled
         context.getSharedPreferences("player",android.content.Context.MODE_PRIVATE).edit {
@@ -58,10 +52,13 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("player", MODE_PRIVATE) }
+    private val history get() = Playback.history
+    private var playedId: String? = null
+    private var lastDuration = C.TIME_UNSET
 
     override fun onCreate() {
         super.onCreate()
-        Playback.positions = getSharedPreferences("positions", MODE_PRIVATE)
+        Playback.history = WatchHistory(getSharedPreferences("positions", MODE_PRIVATE))
         Playback.background.value = prefs.getBoolean("background", false)
         Playback.holdSpeed.value = prefs.getFloat("holdSpeed", 2f)
         Playback.autoRotate.value = prefs.getBoolean("autoRotate", true)
@@ -84,25 +81,36 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) saveQueue()
+                updateBoundary()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 Mixer.clearSample()
+                playedId = null
+                lastDuration = player.duration
+                if (player.isPlaying) recordStart()
+                updateBoundary()
                 savePosition()
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 val oldId = oldPosition.mediaItem?.mediaId
-                if (oldId != null && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                    Playback.rememberPosition(oldId, 0)
-                } else if (oldId != null && oldId != newPosition.mediaItem?.mediaId &&
-                    oldPosition.positionMs > 0 && reason != Player.DISCONTINUITY_REASON_REMOVE) {
-                    Playback.rememberPosition(oldId, oldPosition.positionMs)
+                if (oldId != null && oldId == playedId) {
+                    if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                        finishItem(oldId)
+                    } else if (oldId != newPosition.mediaItem?.mediaId && reason != Player.DISCONTINUITY_REASON_REMOVE) {
+                        if (nearEnd(oldPosition.positionMs,lastDuration)) finishItem(oldId)
+                        else history.set(oldId,history[oldId].copy(position=oldPosition.positionMs.coerceAtLeast(0)))
+                    }
                 }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) savePosition()
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    advancePastFinished()
+                    return
+                }
                 if (!playWhenReady) savePosition()
             }
 
@@ -112,13 +120,23 @@ class PlaybackService : MediaSessionService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying && !Playback.foreground.value && !Playback.background.value) player.pause()
+                if (isPlaying) recordStart()
                 if (!isPlaying) savePosition()
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
                 prefs.edit().putInt("repeat", repeatMode).apply()
+                updateBoundary()
             }
         })
+        scope.launch {
+            history.completionChanges.collect { updateBoundary() }
+        }
+        scope.launch {
+            Playback.visible.collect { visible ->
+                if (!visible && !player.playWhenReady) savePosition()
+            }
+        }
         scope.launch {
             kotlinx.coroutines.flow.combine(Playback.foreground, Playback.background) { foreground, background ->
                 foreground || background
@@ -161,6 +179,42 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun recordStart() {
+        val id = player.currentMediaItem?.mediaId ?: return
+        playedId = id
+        lastDuration = player.duration
+        history.set(id,history[id].copy(lastPlayed=System.currentTimeMillis()))
+    }
+
+    private fun finishItem(id: String) {
+        history.set(id,history[id].edit(WatchEdit.FINISH))
+        playedId = null
+    }
+
+    private fun finishedAt(index: Int) = history[player.getMediaItemAt(index).mediaId].finished
+
+    // Only hold a boundary if the next item needs skipping. Other transitions stay gapless.
+    private fun updateBoundary() {
+        val next = player.currentMediaItemIndex + 1
+        val skip = history.skipFinished && player.repeatMode == Player.REPEAT_MODE_OFF &&
+            next < player.mediaItemCount && finishedAt(next)
+        if (player.pauseAtEndOfMediaItems != skip) player.pauseAtEndOfMediaItems = skip
+    }
+
+    private fun advancePastFinished() {
+        val id = player.currentMediaItem?.mediaId ?: return
+        finishItem(id)
+        val index = player.currentMediaItemIndex
+        val next = nextUnfinished(index,player.mediaItemCount,::finishedAt)
+        if (next == null) {
+            player.seekTo(0L)
+        } else {
+            player.seekToDefaultPosition(next)
+            player.play()
+        }
+        savePosition()
+    }
+
     private fun saveQueue() {
         val list = JSONArray()
         for (i in 0 until player.mediaItemCount) {
@@ -172,9 +226,21 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun savePosition() {
-        val time = resumeTime(player.currentPosition,player.duration,player.playbackState == Player.STATE_ENDED)
+        val ended = player.playbackState == Player.STATE_ENDED
+        var time = resumeTime(player.currentPosition,player.duration,ended)
         player.currentMediaItem?.let { item ->
-            if (player.playerError == null) Playback.rememberPosition(item.mediaId,time)
+            val id = item.mediaId
+            if (player.playerError == null && playedId == id) {
+                if (player.duration>0) lastDuration = player.duration
+                val leaving = !Playback.visible.value && !player.playWhenReady
+                if (ended || (leaving && nearEnd(player.currentPosition,lastDuration))) {
+                    finishItem(id)
+                    time = 0
+                    if (!ended) player.seekTo(0L)
+                } else {
+                    history.set(id,history[id].copy(position=time))
+                }
+            }
         }
         prefs.edit().putInt("index", player.currentMediaItemIndex)
             .putLong("position", time)
@@ -191,7 +257,6 @@ class PlaybackService : MediaSessionService() {
         if (entries.isNotEmpty()) {
             val index = prefs.getInt("index", 0).coerceIn(entries.indices)
             val time = prefs.getLong("position", 0)
-            if (time > 0) Playback.rememberPosition(entries[index].mediaId,time)
             player.setMediaItems(entries, index, time)
             player.prepare()
         }
