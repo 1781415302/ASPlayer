@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 internal fun Player.togglePlayback() {
@@ -21,11 +22,30 @@ internal fun Player.togglePlayback() {
     }
 }
 
+// Coordinates are relative to the centre of the viewport. Limit each axis
+// separately so a pan cannot expose more letterboxing than the original fit.
+internal data class VideoZoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
+    fun transform(
+        factor: Float, oldX: Float, oldY: Float, focusX: Float, focusY: Float,
+        width: Float, height: Float, imageWidth: Float, imageHeight: Float
+    ): VideoZoom {
+        val zoom = (scale * factor).coerceIn(1f, 4f)
+        if (zoom <= 1.01f) return VideoZoom()
+        val maxX = ((imageWidth * zoom - width) / 2).coerceAtLeast(0f)
+        val maxY = ((imageHeight * zoom - height) / 2).coerceAtLeast(0f)
+        val ratio = zoom / scale
+        return VideoZoom(zoom,
+            (focusX + (x - oldX) * ratio).coerceIn(-maxX,maxX),
+            (focusY + (y - oldY) * ratio).coerceIn(-maxY,maxY))
+    }
+}
+
 internal class VideoGestures(
     private val activity: Activity,
     private val player: Player,
     private val tap: () -> Unit,
     private val dim: (Float) -> Unit,
+    private val transform: (VideoZoom) -> Unit,
     private val hint: (String?) -> Unit
 ) : GestureDetector.SimpleOnGestureListener() {
     private val audio = activity.getSystemService(AudioManager::class.java)
@@ -42,17 +62,65 @@ internal class VideoGestures(
     private enum class Drag { NONE, SEEK, LIGHT, VOLUME }
     var locked = false
     private var active = false
+    private var multi = false
+    private var distance = 0f
+    private var focusX = 0f
+    private var focusY = 0f
+    private var zoom = VideoZoom()
+    var fitToScreen = true
+
+    fun resetZoom() {
+        zoom = VideoZoom()
+        transform(zoom)
+    }
+
+    private fun pinch(event: MotionEvent) {
+        if (event.pointerCount != 2 || locked) return
+        val x = (event.getX(0) + event.getX(1) - width) / 2
+        val y = (event.getY(0) + event.getY(1) - height) / 2
+        val span = hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
+        if (distance > 1f && span > 1f) {
+            val size = player.videoSize
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val aspect = if (fitToScreen && size.width > 0 && size.height > 0)
+                size.width * size.pixelWidthHeightRatio / size.height else w/h
+            zoom = zoom.transform(span/distance,focusX,focusY,x,y,w,h,minOf(w,h*aspect),minOf(h,w/aspect))
+            transform(zoom)
+            hint("缩放  ${(zoom.scale*100).roundToInt()}%")
+        }
+        focusX = x
+        focusY = y
+        distance = span
+    }
 
     fun handle(event: MotionEvent, w: Int, h: Int): Boolean {
         width = w.coerceAtLeast(1)
         height = h.coerceAtLeast(1)
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            // Cancel the first finger's pending seek or long press before zooming.
+            val end = MotionEvent.obtain(event)
+            end.action = MotionEvent.ACTION_CANCEL
+            detector.onTouchEvent(end)
+            end.recycle()
+            cancel()
+            multi = true
+        }
+        if (multi) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_DOWN -> pinch(event)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> cancel()
+                MotionEvent.ACTION_POINTER_UP -> distance = 0f
+            }
+            return true
+        }
         detector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_UP -> {
                 seek?.let { player.seekTo(it) }
                 cancel()
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> cancel()
+            MotionEvent.ACTION_CANCEL -> cancel()
         }
         return true
     }
@@ -132,6 +200,8 @@ internal class VideoGestures(
     }
 
     fun cancel() {
+        multi = false
+        distance = 0f
         active = false
         originalSpeed?.let { player.setPlaybackSpeed(it) }
         originalSpeed = null

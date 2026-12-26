@@ -175,7 +175,7 @@ fun PlayerScreen(
                 Sheet.Queue -> Queue(player,list,index,player.repeatMode,dismiss) { dismiss(); open() }
                 Sheet.Timer -> Timer(finish,dismiss)
                 Sheet.Speed -> PlaybackSpeed(player,dismiss)
-                Sheet.Options -> PlaybackOptions(player,{ sheet=Sheet.Settings },dismiss)
+                Sheet.Options -> PlaybackOptions(player,{ sheet=Sheet.Settings },{ sheet=Sheet.Timer },dismiss)
                 Sheet.Settings -> Unit
             }
         }

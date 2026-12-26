@@ -6,7 +6,6 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,6 +42,9 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
     val config = LocalConfiguration.current
     val landscape = config.screenWidthDp > config.screenHeightDp
     var controls by remember { mutableStateOf(true) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var zoom by remember { mutableStateOf(VideoZoom()) }
+    var notice by remember { mutableStateOf<String?>(null) }
     var locked by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(0) }
     var hint by remember { mutableStateOf<String?>(null) }
@@ -50,21 +52,31 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
     val background by Playback.background.collectAsStateWithLifecycle()
     var touch by remember { mutableIntStateOf(0) }
     val gesture = remember(player) {
-        VideoGestures(activity,player,{ controls = !controls },{ dim=it },{ hint=it })
+        VideoGestures(activity,player,{ controls = !controls },{ dim=it },{ zoom=it },{ hint=it })
     }
-    SideEffect { gesture.locked = locked }
+    SideEffect {
+        gesture.locked = locked
+        gesture.fitToScreen = fit == 0
+    }
     LifecycleStartEffect(gesture) {
         onStopOrDispose { gesture.cancel() }
     }
-    DisposableEffect(player.currentMediaItem?.mediaId) {
+    DisposableEffect(player.currentMediaItem?.mediaId,landscape) {
+        gesture.resetZoom()
         onDispose { gesture.cancel() }
     }
     BackHandler(locked) { locked=false; controls=true }
-    LaunchedEffect(playing,controls,touch,locked,hint) {
-        if (!playing && !locked) controls = true
-        if (controls && (playing || locked) && hint == null) {
-            delay(3600)
+    LaunchedEffect(playing) { if (!playing && !locked) controls = true }
+    LaunchedEffect(playing,controls,touch,locked,hint,scrubbing) {
+        if (controls && (playing || locked) && hint == null && !scrubbing) {
+            delay(2800)
             controls=false
+        }
+    }
+    LaunchedEffect(notice,touch) {
+        if (notice != null) {
+            delay(950)
+            notice = null
         }
     }
     DisposableEffect(view) {
@@ -104,6 +116,19 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         },modifier=Modifier.fillMaxSize(),onRelease={ it.player=null },update={
             it.player=player
             it.resizeMode=modes[fit]
+            // Transform the frame as well as its surface so it can fill the letterbox area.
+            it.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame).apply {
+                scaleX=zoom.scale
+                scaleY=zoom.scale
+                translationX=zoom.x
+                translationY=zoom.y
+            }
+            it.subtitleView?.apply {
+                scaleX=1f/zoom.scale
+                scaleY=1f/zoom.scale
+                translationX= -zoom.x/zoom.scale
+                translationY= -zoom.y/zoom.scale
+            }
         })
         if (dim>0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=dim)))
         var bounds by remember { mutableStateOf(IntSize.Zero) }
@@ -116,81 +141,113 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         }
         if (controls && !locked) {
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color(0xCE000000),Color.Transparent)))
-                .displayCutoutPadding().padding(horizontal=8.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
-                IconButton(back) { Glyph(Symbol.Arrow,"返回",Color.White) }
-                Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White,fontSize=16.sp)
+                .background(Brush.verticalGradient(0f to Color(0xBB000000),.54f to Color(0x88000000),1f to Color.Transparent))
+                .displayCutoutPadding().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                IconButton(back) { Glyph(Symbol.Arrow,"返回",Color.White,22) }
+                Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White,fontSize=15.sp)
                 TextButton({
                     Playback.setBackground(activity,!background)
                     touch++
-                },contentPadding=PaddingValues(horizontal=8.dp)) {
-                    Text(if (background) "后台开" else "后台关",color=if (background) Mint else Color.White)
+                },contentPadding=PaddingValues(horizontal=6.dp)) {
+                    Text(if (background) "后台开" else "后台关",color=if (background) Mint else Color.White,fontSize=13.sp)
                 }
-                IconButton({ menu(Sheet.Sound) }) { Glyph(Symbol.Tune,"音效",Color.White) }
-                IconButton({ menu(Sheet.Timer) }) { Glyph(Symbol.Time,"定时",Color.White) }
-                IconButton({ menu(Sheet.Options) }) { Glyph(Symbol.More,"播放选项",Color.White) }
-            }
-            Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,
-                horizontalArrangement=Arrangement.spacedBy(if (landscape) 28.dp else 16.dp)) {
-                VideoButton(Symbol.Back,"上一项",player.hasPreviousMediaItem()) { player.seekToPreviousMediaItem() }
-                FilledIconButton(onClick={ player.togglePlayback() },modifier=Modifier.size(62.dp),
-                    colors=IconButtonDefaults.filledIconButtonColors(containerColor=Color(0x99000000))) {
-                    Glyph(if (playing) Symbol.Pause else Symbol.Play,if (playing) "暂停" else "播放",Color.White,34)
+                IconButton({ menu(Sheet.Sound) }) { Glyph(Symbol.Tune,"音效",Color.White,21) }
+                if (config.screenWidthDp >= 420) {
+                    IconButton({ menu(Sheet.Timer) }) { Glyph(Symbol.Time,"定时",Color.White,21) }
                 }
-                VideoButton(Symbol.Next,"下一项",player.hasNextMediaItem()) { player.seekToNextMediaItem() }
+                IconButton({ menu(Sheet.Queue) }) { Glyph(Symbol.List,"播放队列",Color.White,22) }
+                IconButton({ menu(Sheet.Options) }) { Glyph(Symbol.More,"播放选项",Color.White,22) }
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xEF000000))))
-                .displayCutoutPadding().padding(horizontal=16.dp,vertical=6.dp)) {
-                VideoSeek(player,player.currentMediaItemIndex,player.duration) { touch++ }
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.SpaceBetween) {
-                    IconButton({ locked=true; touch++ }) { Glyph(Symbol.Lock,"锁定手势",Color.White,22) }
-                    TextButton({ menu(Sheet.Speed) }) { Text(speedLabel(player.playbackParameters.speed),color=Color.White) }
-                    TextButton({ fit=(fit+1)%3; touch++ }) { Text(listOf("适应","裁剪","拉伸")[fit],color=Color.White) }
-                    IconButton({ menu(Sheet.Queue) }) { Glyph(Symbol.List,"播放队列",Color.White) }
-                    IconButton({
-                        rotated=true
-                        activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        touch++
-                    }) { Glyph(Symbol.Rotate,"切换横竖屏",Color.White) }
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(72.dp)
+                    .background(Brush.verticalGradient(0f to Color.Transparent,.25f to Color(0x80000000),1f to Color(0xBB000000))))
+                Column(Modifier.fillMaxWidth().displayCutoutPadding().padding(horizontal=8.dp)) {
+                    Box(Modifier.padding(horizontal=6.dp)) {
+                        VideoTimeline(player,player.duration,player.isCurrentMediaItemSeekable,{ scrubbing=it }) { touch++ }
+                    }
+                    TransportBar(
+                        player=player, playing=playing, speed=player.playbackParameters.speed,
+                        previous=player.hasPreviousMediaItem(),next=player.hasNextMediaItem(),
+                        fit=fit,zoomed=zoom.scale>1f,
+                        lock={ locked=true; touch++ },
+                        speedMenu={ menu(Sheet.Speed) },
+                        resize={
+                            if (zoom.scale>1f) gesture.resetZoom() else fit=(fit+1)%3
+                            notice=listOf("适应屏幕","裁剪填满","拉伸填满")[fit]
+                            touch++
+                        },
+                        rotate={
+                            rotated=true
+                            activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            touch++
+                        },
+                        interact={ touch++ }
+                    )
                 }
             }
         }
         if (locked && controls) {
-            Box(Modifier.align(Alignment.CenterStart).padding(20.dp)) {
-                VideoButton(Symbol.Unlock,"解锁",true) { locked=false; controls=true }
+            IconButton({ locked=false; controls=true; touch++ },Modifier.align(Alignment.CenterStart)
+                .padding(20.dp).background(Color(0x80000000),RoundedCornerShape(24.dp))) {
+                Glyph(Symbol.Unlock,"解锁",Color.White)
             }
         }
-        hint?.let {
-            Text(it,Modifier.align(Alignment.TopCenter).padding(top=72.dp)
-                .background(Color(0xCF131923),RoundedCornerShape(20.dp)).padding(horizontal=18.dp,vertical=9.dp),
-                color=Mint,fontSize=16.sp)
+        (hint ?: notice)?.let {
+            Text(it,Modifier.align(Alignment.TopCenter).padding(top=56.dp)
+                .background(Color(0xCF131923),RoundedCornerShape(20.dp)).padding(horizontal=16.dp,vertical=7.dp),
+                color=Mint,fontSize=14.sp)
         }
     }
 }
 
 @Composable
-private fun VideoButton(icon: Symbol, name: String, enabled: Boolean, click: () -> Unit) {
-    IconButton(click,enabled=enabled,modifier=Modifier.background(Color(0x80000000),CircleShape)) {
-        Glyph(icon,name,Color.White.copy(alpha=if (enabled) 1f else .38f),27)
+private fun TransportBar(
+    player: Player, playing: Boolean, speed: Float, previous: Boolean, next: Boolean,
+    fit: Int, zoomed: Boolean, lock: () -> Unit, speedMenu: () -> Unit,
+    resize: () -> Unit, rotate: () -> Unit, interact: () -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp)) {
+        val wide = maxWidth >= 512.dp
+        val button = Modifier.width(minOf(48.dp,maxWidth / 7))
+        Row(Modifier.align(Alignment.CenterStart)) {
+            IconButton(lock,button) { Glyph(Symbol.Lock,"锁定手势",Color.White,20) }
+            IconButton(speedMenu,button) {
+                Text(speedLabel(speed),fontSize=13.sp,color=if (speed==1f) Color.White else Mint,maxLines=1)
+            }
+        }
+        Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(if (wide) 10.dp else 0.dp)) {
+            IconButton({ player.seekToPreviousMediaItem(); interact() },button,enabled=previous) {
+                Glyph(Symbol.Back,"上一项",Color.White.copy(alpha=if (previous) 1f else .4f),22)
+            }
+            if (wide) JumpButton(false) { player.seekBack(); interact() }
+            IconButton({ player.togglePlayback(); interact() },button) {
+                Glyph(if (playing) Symbol.Pause else Symbol.Play,if (playing) "暂停" else "播放",Color.White,32)
+            }
+            if (wide) JumpButton(true) { player.seekForward(); interact() }
+            IconButton({ player.seekToNextMediaItem(); interact() },button,enabled=next) {
+                Glyph(Symbol.Next,"下一项",Color.White.copy(alpha=if (next) 1f else .4f),22)
+            }
+        }
+        Row(Modifier.align(Alignment.CenterEnd)) {
+            IconButton(resize,button) {
+                if (zoomed) Text("复位",fontSize=13.sp,color=Mint)
+                else Glyph(listOf(Symbol.Fit,Symbol.Crop,Symbol.Stretch)[fit],
+                    listOf("画面适应","画面裁剪","画面拉伸")[fit],Color.White,23)
+            }
+            IconButton(rotate,button) { Glyph(Symbol.Rotate,"切换横竖屏",Color.White,20) }
+        }
     }
 }
 
 @Composable
-private fun VideoSeek(player: Player, index: Int, duration: Long, touch: () -> Unit) {
-    var position by remember(index) { mutableLongStateOf(player.currentPosition) }
-    var seeking by remember(index) { mutableStateOf<Float?>(null) }
-    LaunchedEffect(index) {
-        while (true) { position=player.currentPosition; delay(300) }
-    }
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text(clock(seeking?.toLong() ?: position),color=Color.White,fontSize=12.sp)
-        Slider(seeking ?: position.toFloat(),{ seeking=it; touch() },Modifier.weight(1f),
-            enabled=duration>0 && player.isCurrentMediaItemSeekable,valueRange=0f..duration.coerceAtLeast(1).toFloat(),
-            onValueChangeFinished={ seeking?.let { player.seekTo(it.toLong()) }; seeking=null; touch() })
-        Text(clock(duration),color=Color.White,fontSize=12.sp)
+private fun JumpButton(forward: Boolean, action: () -> Unit) {
+    IconButton(action) {
+        Box(contentAlignment=Alignment.Center) {
+            Glyph(if (forward) Symbol.SkipAhead else Symbol.SkipBack,if (forward) "前进十秒" else "后退十秒",Color.White,26)
+            Text("10",Modifier.offset(y=2.dp),fontSize=9.sp,lineHeight=11.sp,color=Color.White)
+        }
     }
 }
 
@@ -208,11 +265,12 @@ fun PlaybackSpeed(player: Player, close: () -> Unit) {
 }
 
 @Composable
-fun PlaybackOptions(player: Player, settings: () -> Unit, close: () -> Unit) {
+fun PlaybackOptions(player: Player, settings: () -> Unit, timer: () -> Unit, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=12.dp)) {
         Text("播放选项",style=MaterialTheme.typography.titleLarge)
         TextButton({ player.seekTo(0L); player.play(); close() }) { Text("从头播放") }
         TextButton({ Playback.audioOnly.value=true; close() }) { Text("仅播放声音") }
+        if (LocalConfiguration.current.screenWidthDp < 420) TextButton(timer) { Text("定时停止") }
         TextButton(settings) { Text("手势、后台播放与更新") }
         for (type in listOf(C.TRACK_TYPE_AUDIO,C.TRACK_TYPE_TEXT)) {
             val name = if (type==C.TRACK_TYPE_AUDIO) "音轨" else "字幕"
