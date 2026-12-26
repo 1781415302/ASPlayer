@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraryTest {
+    @Test fun supplementalScanKeepsDistinctPathsWithoutDuplicatingTheIndex() {
+        val library=MediaLibrary()
+        val movie=LocalFile("indexed","scene.mp4",111,123,true,456)
+        library.add("primary/A",movie)
+        library.add("primary/A",movie.copy(id="tree",document=true))
+        library.add("primary/B",movie.copy(id="tree2",document=true))
+        assertEquals(1,library.addedByFolder)
+        assertEquals(2,library.videos.getValue("").count)
+        assertEquals("indexed",library.videos.getValue("primary/A").files.single().id)
+        assertFalse(directMove(FileRequest(listOf(movie.copy(document=true)),"primary/A"),"primary/Movies/B"))
+    }
+
+    @Test fun detectFilesEvenWhenProviderOmitsType() {
+        assertEquals(true,isVideoFile("vid.MKV","application/octet-stream"))
+        assertEquals(false,isVideoFile("耳语.Opus",""))
+        assertEquals(false,isVideoFile("recording","audio/flac"))
+        assertNull(isVideoFile(".nomedia",""))
+        assertNull(isVideoFile(".trashed-657.mp4","video/mp4"))
+        assertNull(isVideoFile("cover.jpg","image/jpeg"))
+    }
     @Test fun resumeOnlyUnfinishedItems() {
         assertEquals(42000L,resumeTime(42000,60000,false))
         assertEquals(2000L,resumeTime(2000,0,false))

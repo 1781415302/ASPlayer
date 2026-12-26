@@ -31,6 +31,30 @@ private val images = object : LruCache<String,Bitmap>(20*1024*1024) {
 }
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private val decoder = Dispatchers.IO.limitedParallelism(2)
+private val durations = LruCache<String,Long>(512)
+
+// Document providers generally omit duration. Read it only for visible rows,
+// instead of opening every file while enumerating a directory.
+@Composable
+fun withDuration(file: LocalFile): LocalFile {
+    if (!file.document || file.duration>0) return file
+    val context = LocalContext.current.applicationContext
+    val id = "${file.id}/${file.bytes}/${file.modified}"
+    val duration by key(id) {
+        produceState(durations.get(id)) {
+            if (value == null) value = withContext(decoder) {
+                val reader = MediaMetadataRetriever()
+                try {
+                    reader.setDataSource(context,file.id.toUri())
+                    reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        ?.also { durations.put(id,it) }
+                } catch (_: Exception) { null }
+                finally { runCatching { reader.release() } }
+            }
+        }
+    }
+    return duration?.let { file.copy(duration=it) } ?: file
+}
 
 private fun Context.readArt(id: String, video: Boolean, edge: Int): Bitmap? {
     val uri = id.toUri()

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
 import androidx.core.net.toUri
@@ -36,6 +37,18 @@ private fun Context.ensureFree(volume: String, folder: String, name: String) {
 @Suppress("DEPRECATION")
 private fun Context.editFile(file: LocalFile, action: FileCommand, path: String, input: String): ChangedFile {
     val uri = file.id.toUri()
+    if (file.document) {
+        if (action == FileCommand.DELETE) {
+            if (!DocumentsContract.deleteDocument(contentResolver,uri)) throw IOException("删除失败")
+            return ChangedFile(file,null)
+        }
+        require(action == FileCommand.RENAME)
+        val result = DocumentsContract.renameDocument(contentResolver,uri,input)
+            ?: throw IOException("此目录不支持重命名")
+        val actual = contentResolver.query(result,arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),null,null,null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: input
+        return ChangedFile(file,actual,result.toString())
+    }
     if (action == FileCommand.DELETE) {
         if (contentResolver.delete(uri,null,null) != 1) throw IOException("删除失败")
         return ChangedFile(file,null)
@@ -84,22 +97,24 @@ suspend fun Context.changeFiles(
     val files = request.files
     val command = request.operation
     val cancelled = "已取消操作"
-    if (Build.VERSION.SDK_INT >= 30) {
-        val uris = files.map { it.id.toUri() }
-        val trash = command == FileCommand.DELETE
-        val prompt = if (trash) MediaStore.createTrashRequest(contentResolver,uris,true)
+    val indexed = files.filterNot { it.document }
+    var done = 0
+    if (Build.VERSION.SDK_INT >= 30 && indexed.isNotEmpty()) {
+        val uris = indexed.map { it.id.toUri() }
+        val delete = command == FileCommand.DELETE
+        val prompt = if (delete) MediaStore.createDeleteRequest(contentResolver,uris)
             else MediaStore.createWriteRequest(contentResolver,uris)
         if (!authorize(prompt.intentSender)) return cancelled
-        if (trash) {
-            files.forEach { changed(ChangedFile(it,null)) }
-            return "已移入系统回收站 · ${files.size} 项"
+        if (delete) {
+            indexed.forEach { changed(ChangedFile(it,null)) }
+            done = indexed.size
         }
-    } else if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    } else if (Build.VERSION.SDK_INT <= 28 && indexed.isNotEmpty() && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         != PackageManager.PERMISSION_GRANTED && !authorize(null)) return cancelled
 
-    var done = 0
     var reason = ""
     for (file in files) {
+        if (command == FileCommand.DELETE && Build.VERSION.SDK_INT >= 30 && !file.document) continue
         suspend fun applyOne() = withContext(Dispatchers.IO) { editFile(file,command,request.parent,input) }
         try {
             val result = try { applyOne() } catch (e: SecurityException) {
@@ -120,6 +135,7 @@ suspend fun Context.changeFiles(
             }
         }
     }
-    return if (done == files.size) "操作完成 · $done 项"
+    val success = if (command == FileCommand.DELETE) "已永久删除" else "操作完成"
+    return if (done == files.size) "$success · $done 项"
         else "已完成 $done / ${files.size} 项，${reason.ifBlank { "操作已取消" }}"
 }

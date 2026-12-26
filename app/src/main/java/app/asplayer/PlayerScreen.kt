@@ -77,7 +77,10 @@ fun PlayerScreen(
     val finish by Playback.deadline.collectAsStateWithLifecycle()
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var videoTrack by remember(player.currentMediaItem?.mediaId) {
-        mutableStateOf(player.currentMediaItem?.mediaId?.contains("/video/media/") == true)
+        val current = player.currentMediaItem
+        val id = current?.mediaId.orEmpty()
+        mutableStateOf(id.contains("/video/media/") ||
+            (id.contains("/tree/") && isVideoFile(current?.mediaMetadata?.title.toString(),"") == true))
     }
     if (player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) videoTrack = true
     val video = !audioOnly && videoTrack

@@ -33,6 +33,7 @@ fun folderLabel(tree: Uri): String = folderPath(tree)?.replaceFirst("external_pr
     ?: DocumentsContract.getTreeDocumentId(tree)
 
 fun directMove(request: FileRequest, path: String?): Boolean {
+    if (request.files.any { it.document }) return false
     if (path == null || path.substringBefore('/') != request.parent.substringBefore('/')) return false
     val top = path.substringAfter('/',"").substringBefore('/')
     return if (request.files.first().video) top=="Movies" || top=="DCIM"

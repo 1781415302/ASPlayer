@@ -46,7 +46,8 @@ data class LocalFile(
     val bytes: Long,
     val video: Boolean,
     val duration: Long,
-    val parent: String = ""
+    val parent: String = "",
+    val document: Boolean = false
 )
 
 class MediaFolder(val path: String) {
@@ -72,9 +73,15 @@ class MediaFolder(val path: String) {
 class MediaLibrary {
     val videos = mutableMapOf("" to MediaFolder(""))
     val audio = mutableMapOf("" to MediaFolder(""))
+    private val locations = hashSetOf<Pair<String,String>>()
+    var incomplete = false
+    var addedByFolder = 0
+    var scannedTrees = 0
 
     // Only folders containing files appear on the home screen, regardless of depth.
     fun add(path: String, file: LocalFile) {
+        if (!locations.add(path to file.name)) return
+        if (file.document) addedByFolder++
         val category = if (file.video) videos else audio
         val root = category.getValue("")
         val folder = category.getOrPut(path) { MediaFolder(path).also { root.children.add(it) } }
@@ -84,43 +91,51 @@ class MediaLibrary {
     }
 }
 
-@Suppress("DEPRECATION")
 suspend fun Context.mediaFolders(access: MediaAccess): MediaLibrary {
     val library = MediaLibrary()
+    for (video in listOf(false,true)) {
+        if ((video && !access.video) || (!video && !access.audio)) continue
+        try {
+            readMediaCollection(library,video)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { library.incomplete=true }
+    }
+    readScanDirectories(library)
+    return library
+}
+
+@Suppress("DEPRECATION")
+private suspend fun Context.readMediaCollection(library: MediaLibrary,video: Boolean) {
     val modern = Build.VERSION.SDK_INT >= 29
     val legacyRoot = Regex("^/storage/emulated/[0-9]+")
     val columns = arrayOf(MediaColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.DATE_MODIFIED, MediaColumns.SIZE) +
         if (modern) arrayOf(MediaColumns.RELATIVE_PATH, MediaColumns.VOLUME_NAME, "duration") else arrayOf(MediaColumns.DATA, "duration")
     val job = currentCoroutineContext()
-    for (video in listOf(false, true)) {
-        if ((video && !access.video) || (!video && !access.audio)) continue
-        val uri = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val cursor = contentResolver.query(uri, columns, null, null, null)
-            ?: throw java.io.IOException("无法读取媒体库")
-        cursor.use {
-            while (it.moveToNext()) {
-                job.ensureActive()
-                val name = it.getString(1) ?: continue
-                val collection = if (Build.VERSION.SDK_INT >= 29) {
-                    val volume = it.getString(5) ?: "external_primary"
-                    if (video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Audio.Media.getContentUri(volume)
-                } else uri
-                val path = if (modern) {
-                    val volume = it.getString(5) ?: "external_primary"
-                    volume + "/" + it.getString(4).orEmpty()
-                } else {
-                    val parent = it.getString(4)?.substringBeforeLast('/') ?: continue
-                    parent.replaceFirst(legacyRoot, "external_primary")
-                        .removePrefix("/storage/").trimStart('/')
-                }
-                val folder = path.trim('/').ifEmpty { "external_primary" }
-                val file = LocalFile(ContentUris.withAppendedId(collection, it.getLong(0)).toString(),
-                    name, it.getLong(2)*1000L, it.getLong(3).coerceAtLeast(0), video, it.getLong(columns.lastIndex),folder)
-                library.add(folder, file)
+    val uri = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    val cursor = contentResolver.query(uri, columns, null, null, null)
+        ?: throw java.io.IOException("无法读取媒体库")
+    cursor.use {
+        while (it.moveToNext()) {
+            job.ensureActive()
+            val name = it.getString(1) ?: continue
+            val collection = if (Build.VERSION.SDK_INT >= 29) {
+                val volume = it.getString(5) ?: "external_primary"
+                if (video) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Audio.Media.getContentUri(volume)
+            } else uri
+            val path = if (modern) {
+                val volume = it.getString(5) ?: "external_primary"
+                volume + "/" + it.getString(4).orEmpty()
+            } else {
+                val parent = it.getString(4)?.substringBeforeLast('/') ?: continue
+                parent.replaceFirst(legacyRoot, "external_primary")
+                    .removePrefix("/storage/").trimStart('/')
             }
+            val folder = path.trim('/').ifEmpty { "external_primary" }
+            val file = LocalFile(ContentUris.withAppendedId(collection, it.getLong(0)).toString(),
+                name, it.getLong(2)*1000L, it.getLong(3).coerceAtLeast(0), video, it.getLong(columns.lastIndex),folder)
+            library.add(folder, file)
         }
     }
-    return library
 }
 
 enum class Order(val label: String, val descending: Boolean) {

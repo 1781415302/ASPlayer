@@ -128,7 +128,6 @@ fun AppSettings(close: () -> Unit) {
     val prefs = remember { context.getSharedPreferences("player",Context.MODE_PRIVATE) }
     val background by Playback.background.collectAsStateWithLifecycle()
     val hold by Playback.holdSpeed.collectAsStateWithLifecycle()
-    val autoRotate by Playback.autoRotate.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<Update?>(null) }
     var apk by remember { mutableStateOf<File?>(null) }
@@ -170,13 +169,8 @@ fun AppSettings(close: () -> Unit) {
             }
             Text("关闭后，切换应用、锁屏或退出应用会暂停播放。",style=MaterialTheme.typography.bodySmall)
             SkipFinishedSwitch()
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("按视频方向全屏",Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurface)
-                Switch(autoRotate,onCheckedChange={
-                    Playback.autoRotate.value=it
-                    prefs.edit { putBoolean("autoRotate",it) }
-                })
-            }
+            Spacer(Modifier.height(12.dp))
+            RotationOptions()
             Spacer(Modifier.height(18.dp))
             Text("长按临时倍速",color=MaterialTheme.colorScheme.onSurface)
             val speeds = listOf(1.5f,2f,2.5f,3f)
@@ -184,7 +178,7 @@ fun AppSettings(close: () -> Unit) {
                 Playback.holdSpeed.value=speeds[it]
                 prefs.edit { putFloat("holdSpeed",speeds[it]) }
             }
-            Text("视频双击暂停或继续，横滑定位，左侧上下调亮度，右侧上下调音量。",style=MaterialTheme.typography.bodySmall)
+            Text("左侧上下滑调亮度，右侧调音量。视频顶部的显示按钮可以微调亮度或开启防窥。",style=MaterialTheme.typography.bodySmall)
             HorizontalDivider(Modifier.padding(vertical=16.dp))
             Text("ASPlayer  ${BuildConfig.VERSION_NAME}",color=Mint)
             val next = update

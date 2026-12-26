@@ -40,7 +40,16 @@ object Playback {
     val foreground = MutableStateFlow(false)
     val background = MutableStateFlow(false)
     val holdSpeed = MutableStateFlow(2f)
-    val autoRotate = MutableStateFlow(true)
+    val rotation = MutableStateFlow(OrientationChoice())
+    fun setRotation(context: android.content.Context, choice: OrientationChoice) {
+        if (rotation.value == choice) return
+        rotation.value = choice
+        context.getSharedPreferences("player",android.content.Context.MODE_PRIVATE).edit {
+            putString("rotation",choice.mode.name)
+            putBoolean("manualOrientation",choice.manual)
+            choice.lastLandscape?.let { putBoolean("lastLandscape",it) }
+        }
+    }
     fun timer(minutes: Int) {
         deadline.value = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60000L else 0
     }
@@ -61,7 +70,11 @@ class PlaybackService : MediaSessionService() {
         Playback.history = WatchHistory(getSharedPreferences("positions", MODE_PRIVATE))
         Playback.background.value = prefs.getBoolean("background", false)
         Playback.holdSpeed.value = prefs.getFloat("holdSpeed", 2f)
-        Playback.autoRotate.value = prefs.getBoolean("autoRotate", true)
+        val mode = VideoRotation.entries.firstOrNull { it.name == prefs.getString("rotation",null) }
+            ?: if (prefs.getBoolean("autoRotate",true)) VideoRotation.SENSOR else VideoRotation.SYSTEM
+        Playback.rotation.value = OrientationChoice(mode,
+            if (prefs.contains("lastLandscape")) prefs.getBoolean("lastLandscape",false) else null,
+            prefs.getBoolean("manualOrientation",false))
         Mixer.sound.value = Sound(
             prefs.getInt("mode", 2), prefs.getInt("noise", 6), prefs.getInt("hum", 0),
             prefs.getInt("bass", 20), prefs.getInt("ceiling", -9)

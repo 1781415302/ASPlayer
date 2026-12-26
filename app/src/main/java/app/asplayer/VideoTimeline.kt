@@ -38,6 +38,7 @@ internal fun VideoTimeline(
     player: Player,
     duration: Long,
     canSeek: Boolean,
+    showFrame: Boolean,
     scrubbing: (Boolean) -> Unit,
     interaction: () -> Unit
 ) {
@@ -113,7 +114,7 @@ internal fun VideoTimeline(
             }
         }
         if (target != null && duration>0) {
-            ScrubPreview(mediaId,shown,modifier=Modifier.align(Alignment.BottomCenter)
+            ScrubPreview(if (showFrame) mediaId else null,shown,modifier=Modifier.align(Alignment.BottomCenter)
                 .offset(y=(-26).dp).wrapContentHeight(Alignment.Bottom,unbounded=true))
         }
     }

@@ -2,9 +2,11 @@ package app.asplayer
 
 import android.app.Activity
 import android.media.AudioManager
-import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewConfiguration
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import kotlin.math.abs
@@ -44,7 +46,7 @@ internal class VideoGestures(
     private val activity: Activity,
     private val player: Player,
     private val tap: () -> Unit,
-    private val dim: (Float) -> Unit,
+    private val display: VideoDisplay,
     private val transform: (VideoZoom) -> Unit,
     private val hint: (String?) -> Unit
 ) : GestureDetector.SimpleOnGestureListener() {
@@ -55,11 +57,13 @@ internal class VideoGestures(
     private var width = 1
     private var height = 1
     private var volume = 0
-    private var brightness = 0f
-    private var level: Float? = null
+    private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
+    private val density = activity.resources.displayMetrics.density
+    var videoFrame = Rect.Zero
+    private var originalArea = PrivacyArea()
     private var position = 0L
     private var drag = Drag.NONE
-    private enum class Drag { NONE, SEEK, LIGHT, VOLUME }
+    private enum class Drag { NONE, SEEK, LIGHT, VOLUME, WINDOW }
     var locked = false
     private var active = false
     private var multi = false
@@ -154,19 +158,20 @@ internal class VideoGestures(
         if (first == null || locked || !active || originalSpeed != null) return false
         val x = current.x - first.x
         val y = first.y - current.y
-        if (drag == Drag.NONE) {
+        val firstMove = drag == Drag.NONE
+        if (firstMove) {
+            originalArea = display.area
             drag = when {
+                display.privateMode && display.brightness != 0f &&
+                    originalArea.bounds(videoFrame).contains(Offset(first.x,first.y)) -> Drag.WINDOW
                 abs(x) > abs(y) -> Drag.SEEK
                 first.x < width/2 -> Drag.LIGHT
                 else -> Drag.VOLUME
             }
-            volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val initial = activity.window.attributes.screenBrightness.takeIf { it >= 0 }
-                ?: (Settings.System.getInt(activity.contentResolver,Settings.System.SCREEN_BRIGHTNESS,128)/255f)
-            brightness = level ?: (DIM_RANGE + initial.coerceIn(0f,1f)*(1f-DIM_RANGE))
+            if (drag == Drag.VOLUME) volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         }
-        val delta = y / height * 1.45f
         when (drag) {
+            Drag.WINDOW -> display.area = originalArea.move(videoFrame,x,-y)
             Drag.SEEK -> {
                 val duration = player.duration
                 if (duration == C.TIME_UNSET || duration <= 0 || !player.isCurrentMediaItemSeekable) return false
@@ -176,14 +181,14 @@ internal class VideoGestures(
                 hint("${clock(target)}  /  ${clock(duration)}    ${if (target>=position) "+" else "−"}${abs(target-position)/1000}s")
             }
             Drag.LIGHT -> {
-                val value = (brightness+delta).coerceIn(0f,1f)
-                level = value
-                val (hardware,overlay) = displayBrightness(value)
-                activity.window.attributes = activity.window.attributes.apply { screenBrightness = hardware }
-                dim(overlay)
+                // Subsequent moves start at the clamped level so reversing at 0% or 100% responds immediately.
+                val value = if (firstMove) dragBrightness(display.level(),y,height,density,touchSlop)
+                    else dragBrightness(display.level(),dy,height,density,0f)
+                display.adjust(value)
                 hint(if (value==0f) "亮度 0% · 左侧上滑恢复" else "亮度  ${(value*100).roundToInt().coerceAtLeast(1)}%")
             }
             Drag.VOLUME -> {
+                val delta = y / height * 1.45f
                 val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                 val next = (volume + delta*max).roundToInt().coerceIn(0,max)
                 try {
@@ -200,6 +205,7 @@ internal class VideoGestures(
     }
 
     fun cancel() {
+        if (drag == Drag.LIGHT || drag == Drag.WINDOW) display.save()
         multi = false
         distance = 0f
         active = false
@@ -212,10 +218,3 @@ internal class VideoGestures(
 }
 
 fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0") + "×"
-
-private const val DIM_RANGE = 0.2f
-
-// Below the panel's minimum, attenuate just the video. Touch controls stay reachable.
-fun displayBrightness(level: Float): Pair<Float, Float> =
-    ((level - DIM_RANGE) / (1f-DIM_RANGE)).coerceIn(0f,1f) to
-        (1f - level / DIM_RANGE).coerceIn(0f,1f)

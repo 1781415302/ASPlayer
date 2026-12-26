@@ -70,6 +70,8 @@ fun FolderBrowser(
         requested = true
     }
     var refresh by remember { mutableIntStateOf(0) }
+    var managingScans by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf<FileRequest?>(null) }
     var checked by remember(path,video) { mutableStateOf(emptySet<String>()) }
     tools?.let { request ->
@@ -84,7 +86,7 @@ fun FolderBrowser(
     LifecycleResumeEffect(Unit) {
         access = context.mediaAccess()
         // Returning from a picker or consent screen is still part of the edit.
-        if (tools == null) refresh++
+        if (tools == null && !managingScans) refresh++
         onPauseOrDispose {}
     }
     val sortKey = if (grid) "folderOrder" else if (video) "videoOrder" else "audioOrder"
@@ -93,15 +95,13 @@ fun FolderBrowser(
         mutableStateOf(Order.valueOf(prefs.getString(sortKey, fallback)!!))
     }
     var library by remember { mutableStateOf<MediaLibrary?>(null) }
+    if (managingScans) ScanDirectories(library,{ refresh++ },{ managingScans=false })
+    var scanning by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     BackHandler(enabled = !home) { navigate("") }
     LaunchedEffect(refresh, access) {
         failed = false
-        if (!access.any) {
-            library = null
-            if (!home) navigate("")
-            return@LaunchedEffect
-        }
+        scanning=true
         try {
             val result = withContext(Dispatchers.IO) { context.mediaFolders(access) }
             if (library == null && home) {
@@ -115,6 +115,8 @@ fun FolderBrowser(
         } catch (_: Exception) {
             failed = true
             library = null
+        } finally {
+            scanning=false
         }
     }
     val folders = if (video) library?.videos else library?.audio
@@ -185,9 +187,20 @@ fun FolderBrowser(
             Text(if (home) "ASPlayer" else folder?.name ?: path.substringAfterLast('/'),
                 fontSize=22.sp,fontWeight=FontWeight.SemiBold, modifier=Modifier.weight(1f),
                 maxLines=1,overflow=TextOverflow.Ellipsis)
-            if (access.any) IconButton({ searching=true }) { Glyph(Symbol.Search,"搜索",Muted,21) }
-            if (access.any) IconButton({ refresh++ }) { Glyph(Symbol.Refresh,"刷新",Muted,21) }
-            IconButton(pickFiles,enabled=!importing) { Glyph(Symbol.Add,"添加文件",Mint) }
+            if (access.any || (library?.scannedTrees ?: 0)>0) {
+                IconButton({ searching=true }) { Glyph(Symbol.Search,"搜索",Muted,21) }
+                IconButton({ refresh++ },enabled=!scanning) {
+                    if (scanning) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+                    else Glyph(Symbol.Refresh,"刷新",Muted,21)
+                }
+            }
+            Box {
+                IconButton({ adding=true },enabled=!importing) { Glyph(Symbol.Add,"添加文件或扫描目录",Mint) }
+                DropdownMenu(expanded=adding,onDismissRequest={ adding=false }) {
+                    DropdownMenuItem(text={ Text("添加扫描目录") },onClick={ adding=false; managingScans=true })
+                    DropdownMenuItem(text={ Text("选择文件播放") },onClick={ adding=false; pickFiles() })
+                }
+            }
             IconButton({ settings=true }) { Glyph(Symbol.Tune,"设置与更新",Mint) }
             }
         }
@@ -213,24 +226,28 @@ fun FolderBrowser(
         } else {
             Text(folder?.location.orEmpty(),fontSize=13.sp,color=Muted,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
-        val available = if (video) access.video else access.audio
-        if (!available || (video && access.partial)) {
+        val granted = if (video) access.video else access.audio
+        val available = granted || (library?.scannedTrees ?: 0)>0
+        if (library?.incomplete == true) {
+            TextButton({ managingScans=true }) { Text("有目录未能读取，检查扫描范围") }
+        }
+        if (!granted || (video && access.partial)) {
             Row(Modifier.fillMaxWidth().padding(top=12.dp).background(Panel,RoundedCornerShape(16.dp))
                 .padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
                 Text(when {
-                    available -> "仅显示已授权的视频"
+                    available -> "仅显示已授权的媒体"
                     access.any -> "允许访问${category}以显示文件夹"
                     else -> "授权后自动查找音视频文件夹"
                 },Modifier.weight(1f),fontSize=14.sp)
                 TextButton(onClick={
-                    if (requested && !available) {
+                    if (requested && !granted) {
                         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.fromParts("package",context.packageName,null)))
                     } else permissions.launch(storagePermissions())
                 }) {
                     Text(when {
+                        requested && !granted -> "去设置"
                         available -> "管理范围"
-                        requested -> "去设置"
                         else -> "允许访问"
                     })
                 }
@@ -279,7 +296,8 @@ fun FolderBrowser(
                     }
                 }
                 else -> LazyColumn(Modifier.fillMaxSize(),state=listState) {
-                    itemsIndexed(visibleFiles,key={ _,file -> file.id }) { i,file ->
+                    itemsIndexed(visibleFiles,key={ _,file -> file.id }) { i,entry ->
+                        val file = withDuration(entry)
                         val record = history[file.id]
                         val info = listOfNotNull(
                             if (home) file.parent.substringAfterLast('/') else null,

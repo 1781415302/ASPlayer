@@ -1,7 +1,7 @@
 package app.asplayer
 
 import androidx.activity.compose.LocalActivity
-import android.content.pm.ActivityInfo
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
@@ -48,27 +48,41 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
     var locked by remember { mutableStateOf(false) }
     var fit by remember { mutableIntStateOf(0) }
     var hint by remember { mutableStateOf<String?>(null) }
-    var dim by remember { mutableFloatStateOf(0f) }
+    val display = remember(activity) { VideoDisplay(activity) }
+    var panel by remember { mutableStateOf(false) }
+    val dim = display.brightness?.let { displayBrightness(it).second } ?: 0f
+    val size = player.videoSize
+    val aspect = if (size.height>0 && size.width>0) size.width*size.pixelWidthHeightRatio/size.height else 0f
+    val rotate = videoOrientation(activity,landscape)
+    var bounds by remember { mutableStateOf(IntSize.Zero) }
+    val frame = visibleVideo(bounds.width,bounds.height,if (fit==0) aspect else 0f,zoom)
     val background by Playback.background.collectAsStateWithLifecycle()
     var touch by remember { mutableIntStateOf(0) }
     val gesture = remember(player) {
-        VideoGestures(activity,player,{ controls = !controls },{ dim=it },{ zoom=it },{ hint=it })
+        VideoGestures(activity,player,{ controls = !controls },display,{ zoom=it },{ hint=it })
     }
     SideEffect {
         gesture.locked = locked
         gesture.fitToScreen = fit == 0
+        gesture.videoFrame = frame
     }
     LifecycleStartEffect(gesture) {
-        onStopOrDispose { gesture.cancel() }
+        onStopOrDispose { gesture.cancel(); display.save() }
     }
     DisposableEffect(player.currentMediaItem?.mediaId,landscape) {
         gesture.resetZoom()
         onDispose { gesture.cancel() }
     }
     BackHandler(locked) { locked=false; controls=true }
+    fun closePanel() {
+        display.save()
+        panel=false
+        touch++
+    }
+    BackHandler(panel) { closePanel() }
     LaunchedEffect(playing) { if (!playing && !locked) controls = true }
-    LaunchedEffect(playing,controls,touch,locked,hint,scrubbing) {
-        if (controls && (playing || locked) && hint == null && !scrubbing) {
+    LaunchedEffect(playing,controls,touch,locked,hint,scrubbing,panel) {
+        if (controls && !panel && (playing || locked) && hint == null && !scrubbing) {
             delay(2800)
             controls=false
         }
@@ -80,14 +94,13 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         }
     }
     DisposableEffect(view) {
-        val window = activity.window
-        val brightness = window.attributes.screenBrightness
+        display.adjust(display.brightness)
         val orientation = activity.requestedOrientation
-        val bars = WindowCompat.getInsetsController(window,view)
+        val bars = WindowCompat.getInsetsController(activity.window,view)
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
-            window.attributes = window.attributes.apply { screenBrightness = brightness }
+            display.release()
             activity.requestedOrientation = orientation
             bars.show(WindowInsetsCompat.Type.systemBars())
             bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
@@ -95,16 +108,6 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         }
     }
     SideEffect { view.keepScreenOn = playing }
-    val autoRotate by Playback.autoRotate.collectAsStateWithLifecycle()
-    val size = player.videoSize
-    var rotated by remember(player.currentMediaItem?.mediaId,autoRotate) { mutableStateOf(false) }
-    LaunchedEffect(autoRotate,size,rotated) {
-        if (!autoRotate && !rotated) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        if (autoRotate && !rotated && size.width>0 && size.height>0) {
-            activity.requestedOrientation = if (size.width * size.pixelWidthHeightRatio > size.height)
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        }
-    }
     val modes = listOf(AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_ZOOM, AspectRatioFrameLayout.RESIZE_MODE_FILL)
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory={ context ->
@@ -131,7 +134,7 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
             }
         })
         if (dim>0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=dim)))
-        var bounds by remember { mutableStateOf(IntSize.Zero) }
+        if (display.privateMode && dim<1f) PrivacyMask(frame,display,controls || panel)
         Box(Modifier.fillMaxSize().onSizeChanged { bounds=it }.pointerInteropFilter {
             gesture.handle(it,bounds.width,bounds.height)
         })
@@ -139,20 +142,25 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         player.playerError?.let {
             Text("无法播放 · ${it.errorCode}",Modifier.align(Alignment.Center).padding(top=112.dp),color=Color.White)
         }
-        if (controls && !locked) {
+        if (controls && !locked && !panel) {
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
                 .background(Brush.verticalGradient(0f to Color(0xBB000000),.54f to Color(0x88000000),1f to Color.Transparent))
                 .displayCutoutPadding().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(back) { Glyph(Symbol.Arrow,"返回",Color.White,22) }
-                Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White,fontSize=15.sp)
+                Text(if (display.privateMode) "防窥" else title,Modifier.weight(1f),maxLines=1,
+                    overflow=TextOverflow.Ellipsis,color=Color.White,fontSize=15.sp)
                 TextButton({
                     Playback.setBackground(activity,!background)
                     touch++
                 },contentPadding=PaddingValues(horizontal=6.dp)) {
                     Text(if (background) "后台开" else "后台关",color=if (background) Mint else Color.White,fontSize=13.sp)
                 }
+                IconButton({ panel=true }) {
+                    Glyph(if (display.privateMode) Symbol.Privacy else Symbol.Sun,"亮度、防窥与旋转",
+                        if (display.privateMode) Mint else Color.White,22)
+                }
                 IconButton({ menu(Sheet.Sound) }) { Glyph(Symbol.Tune,"音效",Color.White,21) }
-                if (config.screenWidthDp >= 420) {
+                if (config.screenWidthDp >= 480) {
                     IconButton({ menu(Sheet.Timer) }) { Glyph(Symbol.Time,"定时",Color.White,21) }
                 }
                 IconButton({ menu(Sheet.Queue) }) { Glyph(Symbol.List,"播放队列",Color.White,22) }
@@ -163,7 +171,8 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
                     .background(Brush.verticalGradient(0f to Color.Transparent,.25f to Color(0x80000000),1f to Color(0xBB000000))))
                 Column(Modifier.fillMaxWidth().displayCutoutPadding().padding(horizontal=8.dp)) {
                     Box(Modifier.padding(horizontal=6.dp)) {
-                        VideoTimeline(player,player.duration,player.isCurrentMediaItemSeekable,{ scrubbing=it }) { touch++ }
+                        VideoTimeline(player,player.duration,player.isCurrentMediaItemSeekable,
+                            !display.privateMode && dim<1f,{ scrubbing=it }) { touch++ }
                     }
                     TransportBar(
                         player=player, playing=playing, speed=player.playbackParameters.speed,
@@ -177,9 +186,7 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
                             touch++
                         },
                         rotate={
-                            rotated=true
-                            activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            rotate()
                             touch++
                         },
                         interact={ touch++ }
@@ -193,10 +200,16 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
                 Glyph(Symbol.Unlock,"解锁",Color.White)
             }
         }
-        (hint ?: notice)?.let {
+        val darkHint = if (dim==1f && controls && !panel && !locked) "亮度 0% · 左侧上滑恢复" else null
+        (hint ?: notice ?: darkHint)?.let {
             Text(it,Modifier.align(Alignment.TopCenter).padding(top=56.dp)
                 .background(Color(0xCF131923),RoundedCornerShape(20.dp)).padding(horizontal=16.dp,vertical=7.dp),
                 color=Mint,fontSize=14.sp)
+        }
+        if (panel) {
+            Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() },null) { closePanel() })
+            DisplayPanel(display,Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter)
+                .displayCutoutPadding().padding(12.dp),{ closePanel() })
         }
     }
 }
@@ -270,7 +283,7 @@ fun PlaybackOptions(player: Player, settings: () -> Unit, timer: () -> Unit, clo
         Text("播放选项",style=MaterialTheme.typography.titleLarge)
         TextButton({ player.seekTo(0L); player.play(); close() }) { Text("从头播放") }
         TextButton({ Playback.audioOnly.value=true; close() }) { Text("仅播放声音") }
-        if (LocalConfiguration.current.screenWidthDp < 420) TextButton(timer) { Text("定时停止") }
+        if (LocalConfiguration.current.screenWidthDp < 480) TextButton(timer) { Text("定时停止") }
         TextButton(settings) { Text("手势、后台播放与更新") }
         for (type in listOf(C.TRACK_TYPE_AUDIO,C.TRACK_TYPE_TEXT)) {
             val name = if (type==C.TRACK_TYPE_AUDIO) "音轨" else "字幕"

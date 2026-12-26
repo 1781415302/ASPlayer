@@ -94,7 +94,8 @@ fun FileTools(
         toast("已更新 ${ids.size} 项")
         close(false)
     }
-    fun run(input: String) {
+    fun run(input: String, command: FileCommand = action) {
+        if (busy) return
         busy = true
         scope.launch {
             try {
@@ -105,8 +106,8 @@ fun FileTools(
                     else sender.launch(IntentSenderRequest.Builder(intent).build())
                     waiting.await()
                 }
-                val operation = request.copy(operation=action)
-                val result = if (action==FileCommand.MOVE) {
+                val operation = request.copy(operation=command)
+                val result = if (command==FileCommand.MOVE) {
                     context.moveFiles(operation,requireNotNull(destination),subfolder,authorize,
                         { status=it },{ player.applyChange(it) })
                 } else context.changeFiles(operation,input,authorize) { player.applyChange(it) }
@@ -127,8 +128,8 @@ fun FileTools(
             !request.parent.equals(path,ignoreCase=true)
         else -> true
     }
-    val trash = Build.VERSION.SDK_INT >= 30
-    val deleteLabel = if (trash) "移入回收站" else "永久删除"
+    val confirmInSystem = Build.VERSION.SDK_INT >= 30 && files.none { it.document }
+    val deleteLabel = "永久删除"
     AlertDialog(onDismissRequest={ if (!busy) close(false) },title={
         Text(when(action) {
             FileCommand.MENU -> label
@@ -190,7 +191,9 @@ fun FileTools(
                     if (single) TextButton({ action=FileCommand.RENAME }) { Text("重命名") }
                     if (request.parent.isNotEmpty()) TextButton({ chooseFolder() }) { Text("移动到文件夹") }
                     TextButton({ action=FileCommand.DETAILS }) { Text("文件信息") }
-                    TextButton({ action=FileCommand.DELETE }) { Text(deleteLabel,color=MaterialTheme.colorScheme.error) }
+                    TextButton({
+                        if (confirmInSystem) run("",FileCommand.DELETE) else action=FileCommand.DELETE
+                    }) { Text(deleteLabel,color=MaterialTheme.colorScheme.error) }
                 }
                 FileCommand.RENAME -> {
                     OutlinedTextField(name,{ name=it },singleLine=true,label={ Text("文件名") },suffix={ Text(suffix) })
@@ -206,14 +209,14 @@ fun FileTools(
                     Text(when {
                         request.parent.equals(path,true) -> "已在此目录，请选择其他位置或新建子文件夹。"
                         directMove(request,path) -> "同名文件会跳过。"
-                        trash -> "复制并校验后，系统将请求把原文件移入回收站。取消时两份文件都会保留。"
+                        confirmInSystem -> "复制并校验后，系统将请求永久删除原文件。取消时两份文件都会保留。"
                         else -> "复制并校验后将永久删除原文件。同名文件会跳过。"
                     })
                 }
                 FileCommand.DELETE -> {
                     Text(label)
-                    Text(if (trash) "所选原文件将移入系统回收站，同时从播放队列中移除。" else
-                        "将永久删除所选原文件。此操作无法撤销。",Modifier.padding(top=10.dp))
+                    Text("将永久删除所选原文件。此操作无法撤销。",Modifier.padding(top=10.dp))
+                    if (!single) files.forEach { Text(it.name,Modifier.padding(top=6.dp)) }
                 }
                 FileCommand.DETAILS -> {
                     Text(request.parent.replaceFirst("external_primary","内部存储"))
