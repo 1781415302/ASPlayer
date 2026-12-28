@@ -60,6 +60,10 @@ internal fun DisplayPanel(
     display: VideoDisplay, modifier: Modifier, close: () -> Unit
 ) {
     var page by remember { mutableIntStateOf(if (display.privateMode) 1 else 0) }
+    DisposableEffect(display) {
+        display.panelVisible(true)
+        onDispose { display.panelVisible(false) }
+    }
     Surface(modifier.widthIn(max=320.dp).fillMaxWidth(),color=Panel.copy(alpha=.98f),
         shape=RoundedCornerShape(20.dp),tonalElevation=0.dp) {
         Column(Modifier.padding(horizontal=16.dp,vertical=8.dp)) {
@@ -86,7 +90,7 @@ internal fun DisplayPanel(
                                 }
                                 OutlinedButton({ nudge(-1) }) { Text("−1%") }
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
-                                    Text("${display.percent()}%",color=Mint,fontSize=22.sp)
+                                    Text("${display.percent()}%",color=Color.White,fontSize=22.sp)
                                 }
                                 OutlinedButton({ nudge(1) }) { Text("+1%") }
                             }

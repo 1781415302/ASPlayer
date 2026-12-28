@@ -87,6 +87,15 @@ fun displayBrightness(level: Float): Pair<Float,Float> {
     return physical * physical to (1f - level/DIM_RANGE).coerceIn(0f,1f)
 }
 
+// The video and the HUD share one window backlight. During adjustment hold
+// the backlight up and compensate on the video layer below the readout.
+internal fun brightnessPreview(level: Float, held: Float): Pair<Float, Float> {
+    val (target, dim) = displayBrightness(level)
+    val backlight = maxOf(held, target, 0.12f)
+    val transmission = ((target + .005f) / (backlight + .005f)).pow(1f / 2.2f)
+    return backlight to (1f - (1f - dim) * transmission)
+}
+
 internal fun levelForHardware(hardware: Float) =
     DIM_RANGE + hardware.coerceIn(0f,1f).pow(.5f) * (1f-DIM_RANGE)
 
@@ -126,6 +135,15 @@ internal class VideoDisplay(private val activity: Activity) {
     private val original = activity.window.attributes.screenBrightness
     var brightness by mutableStateOf(prefs.getFloat("brightness",-1f).takeIf { it in 0f..1f })
         private set
+    var videoDim by mutableFloatStateOf(brightness?.let { displayBrightness(it).second } ?: 0f)
+        private set
+    var swiping by mutableStateOf(false)
+        private set
+    var showReadout by mutableStateOf(false)
+        private set
+    private var panelOpen = false
+    private var heldLight = 0f
+    private var active = false
     var privateMode by mutableStateOf(prefs.getBoolean("privateMode",false))
     var opacity by mutableFloatStateOf(prefs.getFloat("opacity",.92f))
     var area by mutableStateOf(PrivacyArea(prefs.getFloat("size",.55f),prefs.getFloat("x",.5f),prefs.getFloat("y",.5f)))
@@ -141,7 +159,46 @@ internal class VideoDisplay(private val activity: Activity) {
 
     fun adjust(value: Float?) {
         brightness = value?.coerceIn(0f,1f)
-        applyWindow(brightness?.let { displayBrightness(it).first } ?: original)
+        syncLight()
+    }
+
+    fun beginSwipe() {
+        swiping = true
+        showReadout = true
+        syncLight()
+    }
+
+    fun endSwipe() { swiping = false }
+
+    fun dismissReadout() {
+        swiping = false
+        showReadout = false
+        syncLight()
+    }
+
+    fun panelVisible(visible: Boolean) {
+        panelOpen = visible
+        syncLight()
+    }
+
+    fun activate() {
+        active = true
+        syncLight()
+    }
+
+    private fun syncLight() {
+        if (!active) return
+        if (showReadout || panelOpen) {
+            val (light,dim) = brightnessPreview(level(),heldLight)
+            heldLight = light
+            videoDim = dim
+            applyWindow(light)
+        } else {
+            heldLight = 0f
+            val output = brightness?.let(::displayBrightness)
+            videoDim = output?.second ?: 0f
+            applyWindow(output?.first ?: original)
+        }
     }
 
     private fun applyWindow(value: Float) {
@@ -163,6 +220,7 @@ internal class VideoDisplay(private val activity: Activity) {
     }
 
     fun release() {
+        active = false
         save()
         applyWindow(original)
     }

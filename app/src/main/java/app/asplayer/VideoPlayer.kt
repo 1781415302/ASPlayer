@@ -50,7 +50,7 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
     var hint by remember { mutableStateOf<String?>(null) }
     val display = remember(activity) { VideoDisplay(activity) }
     var panel by remember { mutableStateOf(false) }
-    val dim = display.brightness?.let { displayBrightness(it).second } ?: 0f
+    val dim = display.videoDim
     val size = player.videoSize
     val aspect = if (size.height>0 && size.width>0) size.width*size.pixelWidthHeightRatio/size.height else 0f
     val rotate = videoOrientation(activity,landscape)
@@ -67,7 +67,7 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         gesture.videoFrame = frame
     }
     LifecycleStartEffect(gesture) {
-        onStopOrDispose { gesture.cancel(); display.save() }
+        onStopOrDispose { gesture.cancel(); display.dismissReadout(); display.save() }
     }
     DisposableEffect(player.currentMediaItem?.mediaId,landscape) {
         gesture.resetZoom()
@@ -81,8 +81,14 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
     }
     BackHandler(panel) { closePanel() }
     LaunchedEffect(playing) { if (!playing && !locked) controls = true }
-    LaunchedEffect(playing,controls,touch,locked,hint,scrubbing,panel) {
-        if (controls && !panel && (playing || locked) && hint == null && !scrubbing) {
+    LaunchedEffect(display.swiping,display.showReadout) {
+        if (!display.swiping && display.showReadout) {
+            delay(700)
+            display.dismissReadout()
+        }
+    }
+    LaunchedEffect(playing,controls,touch,locked,hint,scrubbing,panel,display.showReadout) {
+        if (controls && !panel && !display.showReadout && (playing || locked) && hint == null && !scrubbing) {
             delay(2800)
             controls=false
         }
@@ -94,7 +100,7 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         }
     }
     DisposableEffect(view) {
-        display.adjust(display.brightness)
+        display.activate()
         val orientation = activity.requestedOrientation
         val bars = WindowCompat.getInsetsController(activity.window,view)
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -142,7 +148,7 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
         player.playerError?.let {
             Text("无法播放 · ${it.errorCode}",Modifier.align(Alignment.Center).padding(top=112.dp),color=Color.White)
         }
-        if (controls && !locked && !panel) {
+        if (controls && !locked && !panel && !display.showReadout) {
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
                 .background(Brush.verticalGradient(0f to Color(0xBB000000),.54f to Color(0x88000000),1f to Color.Transparent))
                 .displayCutoutPadding().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -201,7 +207,11 @@ fun VideoPlayer(player: Player, title: String, playing: Boolean, back: () -> Uni
             }
         }
         val darkHint = if (dim==1f && controls && !panel && !locked) "亮度 0% · 左侧上滑恢复" else null
-        (hint ?: notice ?: darkHint)?.let {
+        if (display.showReadout && !panel) {
+            Text("亮度  ${display.percent()}%",Modifier.align(Alignment.TopCenter).padding(top=56.dp)
+                .background(Color.Black,RoundedCornerShape(20.dp)).padding(horizontal=20.dp,vertical=9.dp),
+                color=Color.White,fontSize=18.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
+        } else (hint ?: notice ?: darkHint)?.let {
             Text(it,Modifier.align(Alignment.TopCenter).padding(top=56.dp)
                 .background(Color(0xCF131923),RoundedCornerShape(20.dp)).padding(horizontal=16.dp,vertical=7.dp),
                 color=Mint,fontSize=14.sp)

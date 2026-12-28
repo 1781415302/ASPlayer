@@ -2,6 +2,7 @@ package app.asplayer
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -59,6 +60,7 @@ fun filteredFiles(
 // The original position keys are retained so upgrading never guesses completion from a missing seek point.
 class WatchHistory(private val prefs: SharedPreferences) {
     private val records = mutableStateMapOf<String,WatchRecord>()
+    val latestId by derivedStateOf { latestPlayed(records) }
     val completionChanges = MutableStateFlow(0)
     var skipFinished by mutableStateOf(prefs.getBoolean("skipFinished",false))
         private set
@@ -102,3 +104,6 @@ class WatchHistory(private val prefs: SharedPreferences) {
         if (statusChanged) completionChanges.value++
     }
 }
+
+internal fun latestPlayed(records: Map<String,WatchRecord>): String? =
+    records.maxByOrNull { it.value.lastPlayed }?.takeIf { it.value.lastPlayed > 0 }?.key

@@ -65,12 +65,12 @@ fun PlayerScreen(
         Playback.visible.value = !browsing
         onStopOrDispose { Playback.visible.value = false }
     }
-    val list = remember(revision) { List(player.mediaItemCount) { player.getMediaItemAt(it) } }
+    val timeline = remember(revision) { player.currentTimeline }
+    val list = remember(timeline) { List(player.mediaItemCount) { player.getMediaItemAt(it) } }
     var filter by remember(folderPath) { mutableStateOf(WatchFilter.ALL) }
-    if (browsing) {
-        FolderBrowser(player, list, folderPath, navigate, { browse(false) }, importing, open,filter) { filter=it }
-        return
-    }
+    // Retain the media index, sorted result and scroll state while the player is open.
+    FolderBrowser(player, list, folderPath, navigate, { browse(false) }, importing, open,browsing,filter) { filter=it }
+    if (browsing) return
     val index = player.currentMediaItemIndex
     val audioOnly by Playback.audioOnly.collectAsStateWithLifecycle()
     val sound by Mixer.sound.collectAsStateWithLifecycle()

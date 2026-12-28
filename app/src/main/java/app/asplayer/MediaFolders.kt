@@ -78,6 +78,11 @@ class MediaLibrary {
     var addedByFolder = 0
     var scannedTrees = 0
 
+    fun find(id: String): LocalFile? = sequenceOf(videos,audio)
+        .flatMap { it.values.asSequence() }
+        .flatMap { it.files.asSequence() }
+        .firstOrNull { it.id == id }
+
     // Only folders containing files appear on the home screen, regardless of depth.
     fun add(path: String, file: LocalFile) {
         if (!locations.add(path to file.name)) return
@@ -168,6 +173,24 @@ fun MediaFolder.sorted(order: Order, flatten: Boolean = false): Listing {
 
 fun LocalFile.asItem() = track(id.toUri(), name)
 
+// Reuse the live queue when possible. A completed last item restarts itself,
+// rather than restarting the entire playlist at index zero.
+internal fun Player.resumeLast(id: String, library: MediaLibrary?): Boolean {
+    val same = currentMediaItem?.mediaId == id
+    val target = if (same) currentMediaItemIndex else (0 until mediaItemCount)
+        .firstOrNull { getMediaItemAt(it).mediaId == id }
+    if (target == null) {
+        val file = library?.find(id) ?: return false
+        val next = mediaItemCount
+        addMediaItem(file.asItem())
+        seekTo(next,resumeTime(Playback.position(id),file.duration,false))
+    } else if (!same || playbackState == Player.STATE_ENDED || currentPosition == 0L) {
+        seekTo(target,Playback.position(id))
+    }
+    if (playbackState == Player.STATE_IDLE) prepare()
+    play()
+    return true
+}
 fun resumeTime(position: Long, duration: Long, ended: Boolean): Long =
     if (ended || position <= 0 || (duration > 0 && position >= duration)) 0 else position
 

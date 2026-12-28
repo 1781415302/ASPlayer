@@ -2,9 +2,14 @@ package app.asplayer
 
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +44,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -54,6 +60,7 @@ fun FolderBrowser(
     showPlayer: () -> Unit,
     importing: Boolean,
     pickFiles: () -> Unit,
+    browsing: Boolean,
     filter: WatchFilter,
     onFilter: (WatchFilter) -> Unit
 ) {
@@ -70,6 +77,7 @@ fun FolderBrowser(
         requested = true
     }
     var refresh by remember { mutableIntStateOf(0) }
+    var libraryChanged by remember { mutableStateOf(false) }
     var managingScans by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf<FileRequest?>(null) }
@@ -83,11 +91,34 @@ fun FolderBrowser(
             }
         }
     }
+    var resumedOnce by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         access = context.mediaAccess()
         // Returning from a picker or consent screen is still part of the edit.
-        if (tools == null && !managingScans) refresh++
+        if (resumedOnce && tools == null && !managingScans) {
+            libraryChanged=false
+            refresh++
+        }
+        resumedOnce=true
         onPauseOrDispose {}
+    }
+    DisposableEffect(context,access) {
+        val resolver=context.contentResolver
+        val observer=object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (tools==null) libraryChanged=true
+            }
+        }
+        if (access.video) resolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true,observer)
+        if (access.audio) resolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,true,observer)
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+    LaunchedEffect(libraryChanged,browsing,tools,managingScans) {
+        if (libraryChanged && browsing && tools==null && !managingScans) {
+            delay(500)
+            libraryChanged=false
+            refresh++
+        }
     }
     val sortKey = if (grid) "folderOrder" else if (video) "videoOrder" else "audioOrder"
     var order by remember(sortKey) {
@@ -98,7 +129,7 @@ fun FolderBrowser(
     if (managingScans) ScanDirectories(library,{ refresh++ },{ managingScans=false })
     var scanning by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    BackHandler(enabled = !home) { navigate("") }
+    BackHandler(enabled = browsing && !home) { navigate("") }
     LaunchedEffect(refresh, access) {
         failed = false
         scanning=true
@@ -126,8 +157,8 @@ fun FolderBrowser(
     }
     var reorder by remember(path,video,filter) { mutableStateOf(false) }
     val latestQueue by rememberUpdatedState(queue)
-    val listing by key(folder, order, grid) {
-        produceState<Listing?>(null) {
+    val listing by key(video,path,grid) {
+        produceState<Listing?>(null,folder,order) {
             if (folder == null) return@produceState
             val sorted = withContext(Dispatchers.Default) { folder.sorted(order,flatten=home && !grid) }
             if (reorder) {
@@ -143,13 +174,18 @@ fun FolderBrowser(
     var settings by remember { mutableStateOf(false) }
     var searching by remember(path,video) { mutableStateOf(false) }
     var query by remember(path,video) { mutableStateOf("") }
+    var focusSearch by remember { mutableStateOf(false) }
     val visibleFiles by remember(listing,query,filter) {
         derivedStateOf { filteredFiles(listing?.files.orEmpty(),filter,query,history::get) }
     }
     val visibleFolders = remember(listing,query) {
         listing?.folders.orEmpty().filter { it.location.contains(query.trim(),ignoreCase=true) }
     }
-    val selection = remember(visibleFiles,checked) { visibleFiles.filter { it.id in checked } }
+    // Keep the state above, but dispose the list UI and thumbnail jobs during playback.
+    if (!browsing) return
+    val selection = remember(visibleFiles,checked) {
+        if (checked.isEmpty()) emptyList() else visibleFiles.filter { it.id in checked }
+    }
     fun cancelSearch() {
         searching=false
         query=""
@@ -160,22 +196,35 @@ fun FolderBrowser(
     if (settings) AppSettings { settings=false }
     val date = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     val category = if (video) "视频" else "音频"
+    val item = player.currentMediaItem
+    val background by Playback.background.collectAsStateWithLifecycle()
+    val mini = item != null && background && player.isPlaying
+    val lastId = history.latestId
+    val showResume = !mini && !searching && checked.isEmpty() && lastId != null
+    val bottomSpace = if (showResume && grid) 86.dp else 16.dp
+    fun resume() {
+        if (lastId!=null && player.resumeLast(lastId,library)) showPlayer()
+        else Toast.makeText(context,"找不到上次播放的文件，请检查目录授权",Toast.LENGTH_SHORT).show()
+    }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
             if (checked.isNotEmpty()) {
                 IconButton({ checked=emptySet() }) { Glyph(Symbol.Close,"取消选择") }
                 Text("已选 ${selection.size} 项",Modifier.weight(1f))
                 TextButton({ checked=visibleFiles.map { it.id }.toSet() }) { Text("全选") }
-                TextButton({
+                if (selection.isNotEmpty()) {
                     val parent = selection.first().parent.takeIf { p -> selection.all { it.parent == p } }.orEmpty()
-                    tools=FileRequest(selection,parent)
-                },enabled=selection.isNotEmpty()) { Text("操作") }
+                    FileActions(parent.isNotEmpty()) { tools=FileRequest(selection,parent,it) }
+                }
             } else if (searching) {
                 val focus=remember { FocusRequester() }
                 OutlinedTextField(query,{ query=it },singleLine=true,
                     placeholder={ Text(if (grid) "搜索文件夹或路径" else "搜索文件名") },
                     modifier=Modifier.weight(1f).focusRequester(focus))
-                LaunchedEffect(Unit) { focus.requestFocus() }
+                LaunchedEffect(Unit) {
+                    if (focusSearch) focus.requestFocus()
+                    focusSearch=false
+                }
                 TextButton({ cancelSearch() }) { Text("取消") }
             } else {
             if (home) {
@@ -188,7 +237,7 @@ fun FolderBrowser(
                 fontSize=22.sp,fontWeight=FontWeight.SemiBold, modifier=Modifier.weight(1f),
                 maxLines=1,overflow=TextOverflow.Ellipsis)
             if (access.any || (library?.scannedTrees ?: 0)>0) {
-                IconButton({ searching=true }) { Glyph(Symbol.Search,"搜索",Muted,21) }
+                IconButton({ focusSearch=true; searching=true }) { Glyph(Symbol.Search,"搜索",Muted,21) }
                 IconButton({ refresh++ },enabled=!scanning) {
                     if (scanning) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
                     else Glyph(Symbol.Refresh,"刷新",Muted,21)
@@ -263,8 +312,18 @@ fun FolderBrowser(
                 Text(when {
                     folder == null -> "正在读取"
                     grid -> "${visibleFolders.size} 个文件夹 · $count 个$category"
+                    showResume -> "$count 项"
                     else -> "$count 个$category"
-                },color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f))
+                },color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                if (!grid && showResume) {
+                    FilledTonalButton(onClick={ resume() },contentPadding=PaddingValues(horizontal=10.dp),
+                        colors=ButtonDefaults.filledTonalButtonColors(containerColor=Panel,contentColor=Mint)) {
+                        Glyph(Symbol.Resume,size=18)
+                        Spacer(Modifier.width(4.dp))
+                        Text("续播",fontSize=13.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
                 if (filter==WatchFilter.RECENT) {
                     Text("按播放时间倒序",color=Muted,fontSize=13.sp,modifier=Modifier.padding(vertical=12.dp))
                 } else SortMenu(order) { next ->
@@ -290,12 +349,12 @@ fun FolderBrowser(
                 },color=Muted)
                 grid -> LazyVerticalGrid(GridCells.Adaptive(148.dp),Modifier.fillMaxSize(),state=gridState,
                     horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
-                    contentPadding=PaddingValues(bottom=16.dp)) {
+                    contentPadding=PaddingValues(bottom=bottomSpace)) {
                     items(visibleFolders,key={ it.path }) { dir ->
                         FolderCard(dir,video) { navigate(dir.path) }
                     }
                 }
-                else -> LazyColumn(Modifier.fillMaxSize(),state=listState) {
+                else -> LazyColumn(Modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(bottom=bottomSpace)) {
                     itemsIndexed(visibleFiles,key={ _,file -> file.id }) { i,entry ->
                         val file = withDuration(entry)
                         val record = history[file.id]
@@ -303,7 +362,7 @@ fun FolderBrowser(
                             if (home) file.parent.substringAfterLast('/') else null,
                             if (!file.video && file.duration>0) clock(file.duration) else null,
                             if (filter==WatchFilter.RECENT) date.format(record.lastPlayed)
-                            else if (file.modified > 0) date.format(file.modified) else null,
+                            else if (file.modified > 0) date.format(file.modified).take(10) else null,
                             if (!home) Formatter.formatShortFileSize(context,file.bytes) else null
                         ).joinToString("   ·   ")
                         fun toggle() {
@@ -324,15 +383,21 @@ fun FolderBrowser(
                                 ResumeLabel(record,video)
                             }
                             if (checked.isNotEmpty()) Checkbox(file.id in checked,{ toggle() })
-                            else IconButton({ tools=FileRequest(listOf(file),file.parent) }) { Glyph(Symbol.More,"文件操作",Muted) }
+                            else FileActions(true) { tools=FileRequest(listOf(file),file.parent,it) }
                         }
                     }
                 }
             }
+            if (showResume && grid) {
+                ExtendedFloatingActionButton(
+                    onClick={ resume() },
+                    icon={ Glyph(Symbol.Resume,size=23) },text={ Text("继续播放") },
+                    containerColor=Mint,contentColor=Night,
+                    modifier=Modifier.align(Alignment.BottomEnd).padding(end=2.dp,bottom=16.dp)
+                )
+            }
         }
-        val item = player.currentMediaItem
-        val background by Playback.background.collectAsStateWithLifecycle()
-        if (item != null && background && player.isPlaying) {
+        if (item != null && mini) {
             Surface(onClick=showPlayer,color=Panel,shape=RoundedCornerShape(18.dp),
                 modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)) {
                 Row(Modifier.padding(horizontal=16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -346,6 +411,17 @@ fun FolderBrowser(
             }
         }
     }
+}
+
+@Composable
+private fun FileActions(canMove: Boolean, open: (FileCommand) -> Unit) {
+    if (canMove) IconButton({ open(FileCommand.MOVE) }) {
+        Glyph(Symbol.Move,"移动到文件夹",Mint,21)
+    }
+    IconButton({ open(FileCommand.DELETE) }) {
+        Glyph(Symbol.Delete,"永久删除",Color(0xFFF1A7A6),20)
+    }
+    IconButton({ open(FileCommand.MENU) }) { Glyph(Symbol.More,"更多操作",Muted,21) }
 }
 
 @Composable

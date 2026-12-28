@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
             directoryPicker.launch(initial)
         } catch (_: android.content.ActivityNotFoundException) {
             folderResult = null
+            result(null)
             Toast.makeText(this,"无法打开系统目录选择器",Toast.LENGTH_LONG).show()
         }
     }

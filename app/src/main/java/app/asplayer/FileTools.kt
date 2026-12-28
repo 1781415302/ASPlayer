@@ -74,7 +74,7 @@ fun FileTools(
                 destination = uri
                 subfolder = ""
                 action = FileCommand.MOVE
-            }
+            } else if (destination == null) close(false)
         }
     }
     var permission by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
@@ -98,6 +98,11 @@ fun FileTools(
         if (busy) return
         busy = true
         scope.launch {
+            var changed = false
+            val applyChange: (ChangedFile) -> Unit = {
+                changed = true
+                player.applyChange(it)
+            }
             try {
                 val authorize: suspend (android.content.IntentSender?) -> Boolean = { intent ->
                     val waiting = CompletableDeferred<Boolean>()
@@ -109,13 +114,13 @@ fun FileTools(
                 val operation = request.copy(operation=command)
                 val result = if (command==FileCommand.MOVE) {
                     context.moveFiles(operation,requireNotNull(destination),subfolder,authorize,
-                        { status=it },{ player.applyChange(it) })
-                } else context.changeFiles(operation,input,authorize) { player.applyChange(it) }
+                        { status=it },applyChange)
+                } else context.changeFiles(operation,input,authorize,applyChange)
                 toast(result)
             } catch (e: CancellationException) { throw e }
             catch (e: java.io.IOException) { toast(e.message ?: "文件读写失败") }
             catch (_: Exception) { toast("无法完成操作，请检查存储权限。") }
-            finally { busy=false; close(true) }
+            finally { busy=false; close(changed || command==FileCommand.MOVE) }
         }
     }
     val ext = first.name.substringAfterLast('.', "")
@@ -130,6 +135,15 @@ fun FileTools(
     }
     val confirmInSystem = Build.VERSION.SDK_INT >= 30 && files.none { it.document }
     val deleteLabel = "永久删除"
+    LaunchedEffect(request) {
+        when (request.operation) {
+            FileCommand.MOVE -> chooseFolder()
+            FileCommand.DELETE -> if (confirmInSystem) run("",FileCommand.DELETE)
+            else -> Unit
+        }
+    }
+    if (action == FileCommand.MOVE && destination == null) return
+    if (action == FileCommand.DELETE && confirmInSystem) return
     AlertDialog(onDismissRequest={ if (!busy) close(false) },title={
         Text(when(action) {
             FileCommand.MENU -> label
@@ -189,11 +203,7 @@ fun FileTools(
                         close(false)
                     }) { Text("分享") }
                     if (single) TextButton({ action=FileCommand.RENAME }) { Text("重命名") }
-                    if (request.parent.isNotEmpty()) TextButton({ chooseFolder() }) { Text("移动到文件夹") }
                     TextButton({ action=FileCommand.DETAILS }) { Text("文件信息") }
-                    TextButton({
-                        if (confirmInSystem) run("",FileCommand.DELETE) else action=FileCommand.DELETE
-                    }) { Text(deleteLabel,color=MaterialTheme.colorScheme.error) }
                 }
                 FileCommand.RENAME -> {
                     OutlinedTextField(name,{ name=it },singleLine=true,label={ Text("文件名") },suffix={ Text(suffix) })

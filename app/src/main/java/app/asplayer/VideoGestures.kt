@@ -130,6 +130,7 @@ internal class VideoGestures(
     }
 
     override fun onDown(e: MotionEvent): Boolean {
+        if (display.showReadout) display.dismissReadout()
         active = true
         position = player.currentPosition
         drag = Drag.NONE
@@ -181,11 +182,11 @@ internal class VideoGestures(
                 hint("${clock(target)}  /  ${clock(duration)}    ${if (target>=position) "+" else "−"}${abs(target-position)/1000}s")
             }
             Drag.LIGHT -> {
+                if (firstMove) display.beginSwipe()
                 // Subsequent moves start at the clamped level so reversing at 0% or 100% responds immediately.
                 val value = if (firstMove) dragBrightness(display.level(),y,height,density,touchSlop)
                     else dragBrightness(display.level(),dy,height,density,0f)
                 display.adjust(value)
-                hint(if (value==0f) "亮度 0% · 左侧上滑恢复" else "亮度  ${(value*100).roundToInt().coerceAtLeast(1)}%")
             }
             Drag.VOLUME -> {
                 val delta = y / height * 1.45f
@@ -205,6 +206,7 @@ internal class VideoGestures(
     }
 
     fun cancel() {
+        if (drag == Drag.LIGHT) display.endSwipe()
         if (drag == Drag.LIGHT || drag == Drag.WINDOW) display.save()
         multi = false
         distance = 0f
