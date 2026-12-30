@@ -120,10 +120,14 @@ fun FolderBrowser(
             refresh++
         }
     }
-    val sortKey = if (grid) "folderOrder" else if (video) "videoOrder" else "audioOrder"
-    var order by remember(sortKey) {
+    val fileSortKey = if (video) "videoOrder" else "audioOrder"
+    val sortKey = if (grid) "folderOrder" else fileSortKey
+    fun savedOrder(key: String): Order {
         val fallback = prefs.getString("order",Order.NAME.name)
-        mutableStateOf(Order.valueOf(prefs.getString(sortKey, fallback)!!))
+        return Order.valueOf(prefs.getString(key, fallback)!!)
+    }
+    var order by remember(sortKey) {
+        mutableStateOf(savedOrder(sortKey))
     }
     var library by remember { mutableStateOf<MediaLibrary?>(null) }
     if (managingScans) ScanDirectories(library,{ refresh++ },{ managingScans=false })
@@ -199,12 +203,24 @@ fun FolderBrowser(
     val item = player.currentMediaItem
     val background by Playback.background.collectAsStateWithLifecycle()
     val mini = item != null && background && player.isPlaying
-    val lastId = history.latestId
-    val showResume = !mini && !searching && checked.isEmpty() && lastId != null
-    val bottomSpace = if (showResume && grid) 86.dp else 16.dp
-    fun resume() {
-        if (lastId!=null && player.resumeLast(lastId,library)) showPlayer()
-        else Toast.makeText(context,"找不到上次播放的文件，请检查目录授权",Toast.LENGTH_SHORT).show()
+    val last = remember(folder,history) { derivedStateOf { folder?.lastPlayed(history::get) } }.value
+    val showResume = !home && !searching && checked.isEmpty() && last != null
+    var pendingResume by remember(path,video,filter) { mutableStateOf<LocalFile?>(null) }
+    LaunchedEffect(pendingResume,folders) {
+        val target = pendingResume ?: return@LaunchedEffect
+        val source = folders?.get(target.parent)
+        // Use the complete directory and its file order, even when the card
+        // grid or a filtered list is showing a different order or subset.
+        val fileOrder = if (grid) savedOrder(fileSortKey) else order
+        val files = withContext(Dispatchers.Default) { source?.sorted(fileOrder)?.files.orEmpty() }
+        val index = files.indexOfFirst { it.id == target.id }
+        pendingResume = null
+        if (index < 0) {
+            Toast.makeText(context,"上次播放的文件已不在此目录",Toast.LENGTH_SHORT).show()
+        } else {
+            player.playFolder(files,index)
+            showPlayer()
+        }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -315,13 +331,8 @@ fun FolderBrowser(
                     showResume -> "$count 项"
                     else -> "$count 个$category"
                 },color=Muted,fontSize=13.sp,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                if (!grid && showResume) {
-                    FilledTonalButton(onClick={ resume() },contentPadding=PaddingValues(horizontal=10.dp),
-                        colors=ButtonDefaults.filledTonalButtonColors(containerColor=Panel,contentColor=Mint)) {
-                        Glyph(Symbol.Resume,size=18)
-                        Spacer(Modifier.width(4.dp))
-                        Text("续播",fontSize=13.sp)
-                    }
+                if (showResume) {
+                    FolderResumeButton { pendingResume=last }
                     Spacer(Modifier.width(8.dp))
                 }
                 if (filter==WatchFilter.RECENT) {
@@ -349,12 +360,12 @@ fun FolderBrowser(
                 },color=Muted)
                 grid -> LazyVerticalGrid(GridCells.Adaptive(148.dp),Modifier.fillMaxSize(),state=gridState,
                     horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
-                    contentPadding=PaddingValues(bottom=bottomSpace)) {
+                    contentPadding=PaddingValues(bottom=16.dp)) {
                     items(visibleFolders,key={ it.path }) { dir ->
-                        FolderCard(dir,video) { navigate(dir.path) }
+                        FolderCard(dir,video,{ pendingResume=it }) { navigate(dir.path) }
                     }
                 }
-                else -> LazyColumn(Modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(bottom=bottomSpace)) {
+                else -> LazyColumn(Modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(bottom=16.dp)) {
                     itemsIndexed(visibleFiles,key={ _,file -> file.id }) { i,entry ->
                         val file = withDuration(entry)
                         val record = history[file.id]
@@ -388,14 +399,6 @@ fun FolderBrowser(
                     }
                 }
             }
-            if (showResume && grid) {
-                ExtendedFloatingActionButton(
-                    onClick={ resume() },
-                    icon={ Glyph(Symbol.Resume,size=23) },text={ Text("继续播放") },
-                    containerColor=Mint,contentColor=Night,
-                    modifier=Modifier.align(Alignment.BottomEnd).padding(end=2.dp,bottom=16.dp)
-                )
-            }
         }
         if (item != null && mini) {
             Surface(onClick=showPlayer,color=Panel,shape=RoundedCornerShape(18.dp),
@@ -425,11 +428,23 @@ private fun FileActions(canMove: Boolean, open: (FileCommand) -> Unit) {
 }
 
 @Composable
-private fun FolderCard(folder: MediaFolder, video: Boolean, open: () -> Unit) {
-    val done = folder.files.count { Playback.history[it.id].finished }
+private fun FolderResumeButton(resume: () -> Unit) {
+    FilledTonalButton(onClick=resume,contentPadding=PaddingValues(horizontal=10.dp),
+        colors=ButtonDefaults.filledTonalButtonColors(containerColor=Mint.copy(alpha=.14f),contentColor=Mint)) {
+        Glyph(Symbol.Resume,size=18)
+        Spacer(Modifier.width(4.dp))
+        Text("续播",fontSize=13.sp)
+    }
+}
+
+@Composable
+private fun FolderCard(folder: MediaFolder, video: Boolean, resume: (LocalFile) -> Unit, open: () -> Unit) {
+    val history = Playback.history
+    val done = folder.files.count { history[it.id].finished }
+    val last = folder.lastPlayed(history::get)
     val tint = if (video) Color(0xFFB9C8FA) else Mint
     Surface(onClick=open,shape=RoundedCornerShape(20.dp),color=Panel) {
-        Column(Modifier.fillMaxWidth().padding(15.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start=14.dp,end=14.dp,top=14.dp,bottom=6.dp)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.size(54.dp,46.dp)) {
                     Box(Modifier.size(26.dp,16.dp).background(tint.copy(alpha=.50f),RoundedCornerShape(5.dp)))
@@ -445,7 +460,10 @@ private fun FolderCard(folder: MediaFolder, video: Boolean, open: () -> Unit) {
             Text(folder.name,fontSize=17.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
             Text(folder.location.substringBeforeLast('/',"存储根目录"),color=Muted,fontSize=12.sp,
                 maxLines=1,overflow=TextOverflow.Ellipsis)
-            FolderSummary(done,folder.count,video)
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { FolderSummary(done,folder.count,video) }
+                if (last!=null) FolderResumeButton { resume(last) }
+            }
         }
     }
 }
